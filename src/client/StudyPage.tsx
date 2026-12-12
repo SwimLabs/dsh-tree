@@ -1348,12 +1348,15 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
             )}
             {treeId && <>
               <span className="st-tree-stats">
-                <span>{visibleTurns.length} / {turns.length} 节点</span>
-                <span>聚焦中 · {visibleTurns.filter(n => scope.has(n.id)).length} 个节点</span>
+                <span>{visibleTurns.length === turns.length ? `${turns.length} 节点` : `${visibleTurns.length} / ${turns.length} 节点`}</span>
+                <span>聚焦中 · {visibleTurns.filter(n => scope.has(n.id)).length} 节点</span>
               </span>
               <CanvasSearch label="查找节点" items={() => turns.map(n => ({
-                id: n.id, title: study.titleFor(n) || n.question || '未命名卡片',
+                id: n.id,
+                title: study.titleFor(n) || n.question || '未命名卡片',
                 context: n.question,
+                badge: n.kind === 'code' ? '代码' : n.kind === 'codemap' ? '调用图' : n.kind === 'markdown' ? '笔记'
+                  : !n.parentId ? '起点' : isQuoteBranch(n) ? '引用' : '追问',
               }))} onSelect={id => {
                 const n = byId.get(id)
                 if (!n) return

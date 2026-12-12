@@ -104,7 +104,7 @@ export function FocusButton({ focus, label, hint }) {
   </button>
 }
 
-type Result = { id: string; title: string; context?: string }
+type Result = { id: string; title: string; context?: string; badge?: string }
 export function CanvasSearch({ label, items, onSelect }: {
   label: string; items: () => Result[]; onSelect: (id: string) => void
 }) {
@@ -118,7 +118,7 @@ export function CanvasSearch({ label, items, onSelect }: {
     if (!open) return []
     const words = query.trim().toLowerCase().split(/\s+/)
     return items().filter(n => {
-      const name = (n.title + ' ' + (n.context || '')).toLowerCase()
+      const name = (n.title + ' ' + (n.context || '') + ' ' + (n.badge || '')).toLowerCase()
       return words.every(w => name.includes(w))
     })
   }, [open, items, query])
@@ -150,9 +150,9 @@ export function CanvasSearch({ label, items, onSelect }: {
   }
   return <>
     <button type="button" ref={trigger} aria-label={label} title={label + ' (/)'} aria-expanded={open}
-      className="st-search-btn" onClick={show}><Search size={16} /><span>{label}</span><kbd>/</kbd></button>
+      className="st-search-btn" onClick={show}><Search size={14} aria-hidden /><span>{label}</span><kbd>/</kbd></button>
     <div ref={popup} popover="auto" className="st-graph-search" onToggle={event => setOpen(event.newState === 'open')}>
-      <div><Search size={17} /><input role="combobox" aria-label={label} placeholder={label} autoComplete="off"
+      <div className="st-graph-search-bar"><Search size={16} aria-hidden /><input role="combobox" aria-label={label} placeholder={label + '…'} autoComplete="off"
         aria-controls={optionsId} aria-expanded={open} aria-activedescendant={current >= 0 ? optionsId + current : undefined}
         value={query} onChange={e => { setIndex(0); setQuery(e.target.value) }}
         onKeyDown={e => {
@@ -170,16 +170,28 @@ export function CanvasSearch({ label, items, onSelect }: {
             setIndex((current + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length)
           }
         }} />
-        <small>{options.length} 项</small>
-        <button type="button" aria-label="关闭查找" onClick={() => popup.current?.hidePopover()}><X size={15} /></button>
+        <small className="st-graph-search-count">{options.length} 项</small>
+        <button type="button" className="st-graph-search-close" aria-label="关闭查找" onClick={() => popup.current?.hidePopover()}><X size={14} /></button>
       </div>
       <section role="listbox" id={optionsId} aria-label={label}>
         {options.map((n, i) => <button type="button" key={n.id} role="option" tabIndex={-1} id={optionsId + i}
           aria-selected={i === current} onClick={() => pick(n.id)}>
-          <strong>{n.title}</strong>{n.context && n.context !== n.title && <small>{n.context}</small>}
+          <span className="st-search-item-main">
+            <span className="st-search-item-head">
+              {n.badge && <em className="st-search-badge">{n.badge}</em>}
+              <strong>{n.title}</strong>
+            </span>
+            {n.context && n.context !== n.title && <small>{n.context}</small>}
+          </span>
+          <kbd className="st-search-enter" aria-hidden>↵</kbd>
         </button>)}
-        {!options.length && <p>没有匹配结果，试试更短的关键词</p>}
+        {!options.length && <p className="st-search-empty">没有匹配结果，试试更短的关键词</p>}
       </section>
+      <footer className="st-graph-search-foot" aria-hidden>
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span><kbd>↵</kbd> 定位</span>
+        <span><kbd>Esc</kbd> 关闭</span>
+      </footer>
     </div>
   </>
 }

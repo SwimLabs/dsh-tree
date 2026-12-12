@@ -25,7 +25,8 @@ import {
   Network,
   Scan,
   Trash2,
-  Sparkles,
+  GitBranch,
+  Braces,
   Undo2,
   CornerDownRight,
   SlidersHorizontal,
@@ -80,6 +81,10 @@ function shortFile(file?: string, line?: number) {
   const parts = file.replace(/\\/g, '/').split('/')
   const tail = parts.at(-1) || file
   return line ? `${tail}:${line}` : tail
+}
+
+function oneLineIo(raw?: string) {
+  return raw ? raw.replace(/\s+/g, ' ').trim() : ''
 }
 
 function splitFnName(name: string) {
@@ -200,7 +205,7 @@ const CodemapNodeCard = React.memo(function CodemapNodeCard({ data }: any) {
 
       <div className="cm-fn-head cm-grip">
         <div className="cm-fn-title-row">
-          <span className="cm-function-icon" title={CODEMAP_ROLES[node.role]?.label} aria-hidden>ƒ</span>
+          <span className="cm-role-dot" title={CODEMAP_ROLES[node.role]?.label} aria-hidden />
           <code className="cm-fn-name" title={fnName}>
             <span>{fnBase}</span>
             {fnParens && <span className="cm-fn-parens">{fnParens}</span>}
@@ -268,8 +273,8 @@ const CodemapNodeCard = React.memo(function CodemapNodeCard({ data }: any) {
 
       {!lines.length && (
         <div className="cm-no-body">
-          <Code2 size={18} aria-hidden />
-          <span>{node.title !== node.symbol ? node.title : '暂无骨架代码'}</span>
+          <p className="cm-no-body-desc">{node.title && node.title !== node.symbol ? node.title : '未展开内部骨架'}</p>
+          <span className="cm-no-body-hint">点击在右侧面板钻取或编写代码</span>
         </div>
       )}
 
@@ -373,6 +378,34 @@ const CodemapNodeCard = React.memo(function CodemapNodeCard({ data }: any) {
               />
             )
           })}
+        </div>
+      )}
+
+      {!node.bodyCollapsed && (Boolean(node.params?.length) || Boolean(node.returns)) && (
+        <div className="cm-io-foot cm-grip">
+          {Boolean(node.params?.length) && (
+            <div className="cm-io-foot-row" title={node.params.map((p: any) => `${p.name}=${oneLineIo(p.value)}`).join(', ')}>
+              <span className="cm-io-tag cm-io-tag-in">IN</span>
+              <span className="cm-io-text">
+                {node.params.map((p: any, idx: number) => (
+                  <React.Fragment key={idx}>
+                    {idx > 0 && <i className="cm-io-comma">, </i>}
+                    <b className="cm-io-k">{p.name}</b>
+                    {p.value && <><i className="cm-io-eq">=</i><span className="cm-io-v">{oneLineIo(p.value)}</span></>}
+                  </React.Fragment>
+                ))}
+              </span>
+            </div>
+          )}
+          {Boolean(node.returns) && (
+            <div className="cm-io-foot-row" title={(node.returnName ? node.returnName + ' = ' : '') + oneLineIo(node.returns)}>
+              <span className="cm-io-tag cm-io-tag-out">OUT</span>
+              <span className="cm-io-text">
+                {node.returnName && <><b className="cm-io-k">{node.returnName}</b><i className="cm-io-eq">=</i></>}
+                <span className="cm-io-v">{oneLineIo(node.returns)}</span>
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -997,6 +1030,7 @@ export function CodemapView({
         {!!doc.nodes.length && <div className="cm-bar-actions">
           <CanvasSearch label="查找函数" items={() => doc.nodes.map(node => ({
             id: node.id, title: node.symbol || node.title,
+            badge: CODEMAP_ROLES[node.role as keyof typeof CODEMAP_ROLES]?.short || 'FN',
             context: [!visibleNodeMap.has(node.id) && '已折叠', node.title !== node.symbol && node.title, node.owner, node.file].filter(Boolean).join(' · '),
           }))} onSelect={id => {
             const next = revealCodemapNode(doc, id)
@@ -1047,7 +1081,7 @@ export function CodemapView({
             onClick={() => setShowAiBar(v => !v)}
             disabled={!!pendingJob}
           >
-            {pendingJob ? <Loader2 size={14} className="cm-spin" aria-hidden /> : <Sparkles size={14} aria-hidden />}
+            {pendingJob ? <Loader2 size={14} className="cm-spin" aria-hidden /> : <GitBranch size={14} aria-hidden />}
             <span>{pendingJob ? '生成中' : 'AI 调整'}</span>
           </button>
         </div>}
@@ -1066,43 +1100,81 @@ export function CodemapView({
             }
           }}
         >
-          {!doc.nodes.length && <div className="cm-welcome">
-            <div className="cm-welcome-flow" aria-hidden="true">
-              <span>ƒ</span><svg width="46" height="52" viewBox="0 0 46 52" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <path d="M0 26H16Q22 26 22 20V9Q22 3 28 3H46 M16 26Q22 26 22 32V43Q22 49 28 49H46" />
-              </svg><span>ƒ</span><span>ƒ</span>
+          {!doc.nodes.length ? (
+            <div className="cm-welcome-shell">
+              <div className="cm-welcome">
+                <div className="cm-welcome-art" aria-hidden="true">
+                  <svg width="112" height="58" viewBox="0 0 112 58" fill="none">
+                    <rect x="1" y="7" width="42" height="44" rx="8" fill="var(--st-surface)" stroke="var(--st-stroke)" strokeWidth="1.2" />
+                    <circle cx="9.5" cy="15.5" r="2.5" fill="var(--st-path)" />
+                    <rect x="15" y="14" width="20" height="3" rx="1.5" fill="currentColor" fillOpacity="0.78" />
+                    <rect x="8" y="25" width="27" height="2.5" rx="1.25" fill="var(--st-path)" fillOpacity="0.85" />
+                    <rect x="8" y="32" width="22" height="2.5" rx="1.25" fill="currentColor" fillOpacity="0.24" />
+                    <rect x="8" y="39" width="18" height="2.5" rx="1.25" fill="var(--st-path)" fillOpacity="0.55" />
+                    <path d="M43 26.25 H54 Q58 26.25 58 21 V15 Q58 11 62 11 H69" stroke="var(--st-path)" strokeWidth="1.5" strokeLinecap="round" />
+                    <path d="M43 40.25 H54 Q58 40.25 58 43.5 V44 Q58 47 62 47 H69" stroke="currentColor" strokeOpacity="0.32" strokeWidth="1.35" strokeLinecap="round" />
+                    <circle cx="43" cy="26.25" r="2.2" fill="var(--st-path)" />
+                    <rect x="69" y="2" width="42" height="22" rx="6.5" fill="var(--st-surface)" stroke="var(--st-path)" strokeOpacity="0.65" strokeWidth="1.2" />
+                    <rect x="76" y="9" width="24" height="3" rx="1.5" fill="currentColor" fillOpacity="0.82" />
+                    <rect x="76" y="15.5" width="16" height="2.2" rx="1.1" fill="currentColor" fillOpacity="0.26" />
+                    <rect x="69" y="34" width="42" height="22" rx="6.5" fill="var(--st-surface)" stroke="var(--st-stroke)" strokeWidth="1.2" />
+                    <rect x="76" y="41" width="22" height="3" rx="1.5" fill="currentColor" fillOpacity="0.58" />
+                    <rect x="76" y="47.5" width="18" height="2.2" rx="1.1" fill="currentColor" fillOpacity="0.22" />
+                  </svg>
+                </div>
+                <h3>从入口函数或问题开始</h3>
+                <p>核对工作区真实源码，提炼关键函数的控制流骨架、行级调用链与运行时参数样例。</p>
+              </div>
+              <div className="cm-welcome-composer">
+                <textarea
+                  rows={3}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      e.currentTarget.form?.requestSubmit()
+                    }
+                  }}
+                  aria-label="入口函数或问题"
+                  value={aiPrompt}
+                  onChange={(e) => setAiPrompt(e.target.value)}
+                  placeholder="输入入口函数或你想搞懂的代码链路，例如：DSH Host 是怎么通过 Cordis 装配并启动的？"
+                />
+                <div className="cm-welcome-actions">
+                  <button type="button" className="cm-empty-manual" onClick={handleAddNode}>
+                    <Plus size={14} aria-hidden />手动添加函数
+                  </button>
+                  <span className="cm-welcome-kbd" aria-hidden>Enter 生成 · Shift + Enter 换行</span>
+                  <button type="submit" className="cm-welcome-submit" disabled={!aiPrompt.trim() || !!pendingJob}>
+                    <Send size={13} aria-hidden />
+                    <span>生成调用图</span>
+                  </button>
+                </div>
+              </div>
             </div>
-            <h3>想从哪个函数开始？</h3>
-            <p>输入函数名或问题，AI 会根据工作区源码绘制调用图。</p>
-          </div>}
-          <textarea rows={doc.nodes.length ? 1 : 3}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                e.currentTarget.form?.requestSubmit()
-              }
-            }}
-            aria-label={doc.nodes.length ? '调整要求' : '入口函数或问题'}
-            autoFocus={showAiBar}
-            value={aiPrompt}
-            onChange={(e) => setAiPrompt(e.target.value)}
-            placeholder={
-              doc.nodes.length === 0
-                ? '输入入口函数或问题，例如：DSH Host 是怎么通过 Cordis 装配并启动的？'
-                : '输入对调用图的调整要求，例如：补充 session-projection 的挂载函数'
-            }
-          />
-          <button type="submit" disabled={!aiPrompt.trim() || !!pendingJob}>
-            <Send size={13} aria-hidden />
-            <span>{doc.nodes.length === 0 ? '生成调用图' : '应用修改'}</span>
-          </button>
-          {!doc.nodes.length && <button type="button" className="cm-empty-manual" onClick={handleAddNode}>
-            <Plus size={14} aria-hidden />手动添加函数
-          </button>}
-          {doc.nodes.length > 0 && (
-            <button type="button" className="cm-ai-close" aria-label="关闭" onClick={() => setShowAiBar(false)}>
-              <X size={14} />
-            </button>
+          ) : (
+            <>
+              <textarea
+                rows={1}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    e.currentTarget.form?.requestSubmit()
+                  }
+                }}
+                aria-label="调整要求"
+                autoFocus={showAiBar}
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                placeholder="输入对调用图的调整要求，例如：补充 session-projection 的挂载函数"
+              />
+              <button type="submit" disabled={!aiPrompt.trim() || !!pendingJob}>
+                <Send size={13} aria-hidden />
+                <span>应用修改</span>
+              </button>
+              <button type="button" className="cm-ai-close" aria-label="关闭" onClick={() => setShowAiBar(false)}>
+                <X size={14} />
+              </button>
+            </>
           )}
         </form>
       )}
@@ -1200,8 +1272,13 @@ export function CodemapView({
             {selectedNode ? (
               <>
                 <header className="cm-inspector-head">
-                  <span className="cm-function-icon" aria-hidden>ƒ</span>
+                  <span className={'cm-role-dot cm-role-dot-' + selectedNode.role} aria-hidden />
                   <strong title={selectedNode.symbol || selectedNode.title}>{selectedNode.symbol || selectedNode.title}</strong>
+                  {selectedNode.role !== 'call' && (
+                    <span className={'cm-role-pill cm-role-pill-' + selectedNode.role}>
+                      {CODEMAP_ROLES[selectedNode.role as keyof typeof CODEMAP_ROLES]?.short}
+                    </span>
+                  )}
                   <button type="button" aria-label="关闭面板" onClick={() => setSelectedNodeId(null)}>
                     <X size={14} />
                   </button>
@@ -1214,6 +1291,12 @@ export function CodemapView({
                 </div>
                 <div className="cm-inspector-fields" key={detail}>
                   <section className="cm-detail-section" hidden={detail !== '调用样例'}>
+                    <div className="cm-section-head">
+                      <span className="cm-section-caption">运行时具体参数与返回值</span>
+                      <button type="button" className="cm-fill-examples-btn" disabled={!!pendingJob || !parentTurn || parentTurn.endSeq == null}
+                        onClick={() => void runAiRequest(buildCodemapExamplesPrompt(doc, selectedNode.id),
+                          'examples', '正在补全输入输出样例…', selectedNode.id)}><Braces size={12} aria-hidden />AI 补全样例</button>
+                    </div>
                     <div className="cm-list-section">
                       <div className="cm-list-head">
                         <span>输入参数</span>
@@ -1269,11 +1352,6 @@ export function CodemapView({
                         <SampleValue aria-label="返回值样例" value={selectedNode.returns || ''}
                           placeholder="尚无返回值样例" onChange={e => updateSelectedNode({ returns: e.target.value })} />
                       </div>
-                    </div>
-                    <div className="cm-section-head">
-                      <button type="button" disabled={!!pendingJob || !parentTurn || parentTurn.endSeq == null}
-                        onClick={() => void runAiRequest(buildCodemapExamplesPrompt(doc, selectedNode.id),
-                          'examples', '正在补全输入输出样例…', selectedNode.id)}><Sparkles size={13} aria-hidden />AI 补全样例</button>
                     </div>
                   </section>
                   <section className="cm-detail-section" hidden={detail !== '函数定义'}>
@@ -1407,7 +1485,7 @@ export function CodemapView({
                   </form>
                 </div>
 
-                <footer className="cm-inspector-foot" hidden={detail !== '函数定义'}>
+                <footer className="cm-inspector-foot">
                   {nodeIncomingCount > 0 && nodeOutgoingCount > 0 && (
                     <button
                       type="button"

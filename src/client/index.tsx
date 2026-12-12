@@ -70,6 +70,7 @@ function StudyBrandName() {
   return (
     <span className="st-brand-name">
       <span className="st-brand-title">Study Tree</span>
+      <span className="st-brand-badge">CODEMAP</span>
     </span>
   )
 }
