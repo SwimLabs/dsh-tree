@@ -28,6 +28,7 @@ async function main() {
   const trace = path.join(process.env.DSH_QA_OUTPUT, 'title-requests.jsonl')
   const requests = () => fs.readFileSync(trace, 'utf8').trim().split('\n')
   try {
+    await require('./full-cards.cjs')(page)
     await page.goto(fs.readFileSync(process.env.DSH_QA_LOG, 'utf8').match(/http:\/\/\S+/)[0])
     await page.keyboard.press('Escape')
     await page.getByText('新会话', { exact: true }).first().click()

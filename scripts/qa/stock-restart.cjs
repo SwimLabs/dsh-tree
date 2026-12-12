@@ -56,6 +56,7 @@ async function run() {
     const page = await browser.newPage({ viewport: { width: 1800, height: 1100 } })
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
+    await require('./full-cards.cjs')(page)
     await page.goto(endpoint.href)
     const newSession = page.getByText('新会话', { exact: true }).first()
     await newSession.waitFor()

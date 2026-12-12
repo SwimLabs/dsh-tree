@@ -55,8 +55,8 @@ import { NativeBoundary } from './NativeFrame'
 import { CanvasBackground } from './CanvasBackground'
 import { arrange, extendDown, moveBranches, sizeOf, LAYOUT_VERSION, type Positions, type Sizes } from './layout'
 import { adaptLayout, type Rects } from './adaptive'
-import { useAdaptiveNodes } from './useAdaptiveNodes'
 import { NativeComposerSeat } from './NativeComposer'
+import { CanvasSearch, frameCanvas, useGraphFocus, useCanvasNodes } from './CanvasNavigation'
 import { CanvasTools } from './CanvasTools'
 import { CanvasMiniMap } from './CanvasMiniMap'
 import { ViewportAnswer } from './ViewportAnswer'
@@ -339,7 +339,7 @@ function Card({ data, resizing: nodeResizing }) {
       {n.parentId && <BranchInlet turn={n} onClick={() => ui.toggleBranch(ui.byId.get(n.parentId), n, true)} />}
 
       {!expanded ? (
-        <div className="st-compact-shell st-grip">
+        <div className="st-compact-shell st-grip" data-type={n.kind || (isQuoteBranch(n) ? 'quote' : 'turn')}>
           <div className="st-compact-meta">
             <span className="st-compact-type">
               <TypeIcon size={12} aria-hidden />
@@ -509,7 +509,14 @@ function CanvasZoomTier({ target }: { target: React.RefObject<HTMLDivElement | n
 }
 
 // React Flow owns live positions and measurements. Persist coordinates on pointer release.
+function arrangeBranch(nodes) {
+  const sizes = Object.fromEntries(nodes.map(n => [n.id, n.style]))
+  return arrange(nodes.map(n => n.data.turn), sizes)
+}
+
 function Canvas({
+  active,
+  scope,
   nodes,
   edges,
   onCommit,
@@ -528,15 +535,26 @@ function Canvas({
   viewMode,
   onViewMode,
 }) {
-  const { display, onNodesChange, begin, finish } = useAdaptiveNodes(nodes, onCommit, interacting)
   const [headerRaster] = useState(() => visibleHeaderRaster(view.zoom))
-  const interaction = React.useMemo(() => ({ begin, finish, headerRaster }), [begin, finish, headerRaster])
   const canvas = useRef<HTMLDivElement>(null), layer = useRef<HTMLElement>(null)
   const camera = useRef<ReactFlowInstance | null>(null)
+  const focus = useGraphFocus(camera, active, scope, canvas)
+  const { display, onNodesChange, begin, finish } = useCanvasNodes(nodes, focus, arrangeBranch, onCommit, interacting)
+  const interaction = React.useMemo(() => ({ begin, finish, headerRaster }), [begin, finish, headerRaster])
+  useEffect(() => {
+    if (!focus.enabled) return
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented ||
+        (e.target as Element)?.closest?.('input,textarea,select,[contenteditable=true],dialog,[popover]')) return
+      focus.toggle()
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [focus.enabled])
   const rightDragging = useRef(false)
   const lastSavedView = useRef<Viewport>(view)
   const saveView = useRef(onView)
-  saveView.current = onView
+  saveView.current = focus.enabled ? () => {} : onView
   const raster = useRef(null)
   if (!raster.current) raster.current = rasterPolicy(() => {
     if (!layer.current?.isConnected) layer.current = canvas.current?.querySelector('.react-flow__viewport') || null
@@ -569,9 +587,10 @@ function Canvas({
     <Interaction.Provider value={interaction}>
     <ReactFlow
       ref={canvas}
+      data-focus={focus.enabled ? 'branch' : undefined}
       proOptions={{ hideAttribution: true }}
       nodes={display}
-      edges={edges}
+      edges={focus.links(edges)}
       nodeTypes={nodeTypes}
       defaultViewport={view}
       onInit={instance => { camera.current = instance; onInit(instance) }}
@@ -585,7 +604,7 @@ function Canvas({
       onNodeDragStart={(_, node) => begin(node.id, 'drag')}
       onNodeDragStop={(_, node) => finish(node.id)}
       nodesConnectable={false}
-      minZoom={0.28}
+      minZoom={0.025}
       maxZoom={1.65}
       deleteKeyCode={null}
     >
@@ -593,10 +612,16 @@ function Canvas({
       <CanvasZoomTier target={canvas} />
       <CanvasMiniMap />
       <CanvasTools
-        focusCurrent={focusCurrent}
+        focus={focus}
+        focusCurrent={focus.enabled ? () => {
+          const flow = camera.current
+          if (!flow) return
+          const rect = flow.getNodesBounds([{ id: active }])
+          void flow.setCenter(rect.x + rect.width / 2, rect.y + rect.height / 2, { zoom: 1, duration: 160 })
+        } : focusCurrent}
         edgeStyle={edgeStyle}
         onEdgeStyle={onEdgeStyle}
-        onArrange={onArrange}
+        onArrange={focus.enabled ? focus.reset : onArrange}
         onExpandAll={onExpandAll}
         hiddenCount={hiddenCount}
         onAddCard={onAddCard}
@@ -606,6 +631,44 @@ function Canvas({
     </ReactFlow>
     </Interaction.Provider>
   )
+}
+
+function DraftRecovery({ study }) {
+  const issue = study.draftProblem()
+  const [review, setReview] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  if (!issue) return null
+  const opened = review === issue.id
+  async function run(keep?: boolean) {
+    setBusy(true)
+    setError('')
+    try {
+      if (keep === undefined) {
+        await study.refresh()
+        setReview(issue.id)
+      } else {
+        await issue.resolve(keep)
+        setReview('')
+      }
+    } catch (err) { setError(err.message) }
+    finally { setBusy(false) }
+  }
+  const display = node => node.kind === 'codemap' && node.content
+    ? JSON.stringify(parseCodemap(node.content), null, 2) : node.content
+  return <section className="st-recovery" aria-label="处理未保存的修改">
+    <div role="alert">
+      <AlertCircle size={16} />
+      <span>「{issue.title}」未保存。{error || issue.error}</span>
+      <button disabled={busy} onClick={() => opened ? setReview('') : run()}>{opened ? '收起' : '对比版本'}</button>
+    </div>
+    {opened && <div className="st-compare">
+      <label>本地草稿<textarea readOnly value={display(issue.local)} /></label>
+      <label>已保存版本 · v{issue.remote.revision}<textarea readOnly value={display(issue.remote)} /></label>
+      <button disabled={busy} onClick={() => run(true)}>用本地草稿保存</button>
+      <button disabled={busy} onClick={() => run(false)}>放弃草稿，使用已保存版本</button>
+    </div>}
+  </section>
 }
 
 export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
@@ -659,6 +722,11 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
   const byId = React.useMemo(() => new Map(study.nodes.map((n) => [n.id, n])), [study.nodes]),
     path = React.useMemo(() => pathTo(study.nodes, active), [study.nodes, active]),
     pathIds = React.useMemo(() => new Set(path.map((n) => n.id)), [path])
+  const scope = React.useMemo(() => {
+    const ids = new Set(pathIds)
+    for (const node of turns) if (node.parentId === active) ids.add(node.id)
+    return ids
+  }, [turns, active, pathIds])
   const activeNode = byId.get(active)
   const treeRoot = byId.get(treeId)
   const canAddMaterial = activeNode && (activeNode.kind || activeNode.logged)
@@ -787,6 +855,12 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
   const initialView = migrating
     ? { x: 40 - (positions[active]?.x || 0), y: 52 - (positions[active]?.y || 0), zoom: 1 }
     : device.current.views[treeId] || { x: 40, y: 52, zoom: 1 }
+  function frameAfterLayout() {
+    const canvas = flow.current
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (canvas && flow.current === canvas) frameCanvas(canvas, active, root.current?.querySelector('.react-flow'))
+    }))
+  }
   function autoArrange(scope: 'visible' | 'all') {
     const all = scope === 'all'
     const targets = all ? turns : visibleTurns
@@ -801,12 +875,7 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
         [treeId]: all ? placed : moveBranches(children, current.positions[treeId] || {}, visibleIds, placed),
       },
     }))
-    const canvas = flow.current
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        if (flow.current === canvas) canvas?.fitView({ padding: 0.15, maxZoom: 1, duration: 180 })
-      }),
-    )
+    frameAfterLayout()
   }
   function changeViewMode(mode: 'map' | 'cards') {
     if (prefs.viewMode === mode && !Object.keys(prefs.expandedCards).length) return
@@ -830,12 +899,7 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
         [treeId]: moveBranches(children, current.positions[treeId] || {}, visibleIds, placed),
       },
     }))
-    const canvas = flow.current
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        if (flow.current === canvas) canvas?.fitView({ padding: 0.14, maxZoom: 1, duration: 220 })
-      }),
-    )
+    frameAfterLayout()
   }
   useEffect(() => {
     study.listeners.add(redraw)
@@ -898,6 +962,7 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
     const id = pendingFocus.current
     if (!id || !positions[id] || !flow.current) return
     pendingFocus.current = null
+    if (root.current?.querySelector('.react-flow[data-focus=branch]')) return
     const { x, y } = positions[id]
     const size = sizeOf(id, sizes.current)
     flow.current.setCenter(x + size.width / 2, y + size.height / 2, {
@@ -1209,13 +1274,18 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
         }}
       >
         <main>
+          <DraftRecovery study={study} />
           {showingCodemap ? (
             <CodemapView
               key={showingCodemap.id}
               study={study}
               material={showingCodemap}
               treeTitle={study.titleFor(treeRoot) || '学习树'}
-              onBack={() => setOpenCodemapId(null)}
+              onBack={() => {
+                flow.current = null
+                pendingFocus.current = showingCodemap.id
+                setOpenCodemapId(null)
+              }}
             />
           ) : <>
           <header className="st-bar">
@@ -1276,6 +1346,22 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
                 </section>
               </details>
             )}
+            {treeId && <>
+              <span className="st-tree-stats">
+                <span>{visibleTurns.length} / {turns.length} 节点</span>
+                <span>聚焦中 · {visibleTurns.filter(n => scope.has(n.id)).length} 个节点</span>
+              </span>
+              <CanvasSearch label="查找节点" items={() => turns.map(n => ({
+                id: n.id, title: study.titleFor(n) || n.question || '未命名卡片',
+                context: n.question,
+              }))} onSelect={id => {
+                const n = byId.get(id)
+                if (!n) return
+                select(n)
+                pendingFocus.current = id
+                requestFocus()
+              }} />
+            </>}
             <button
               className="st-reader-switch"
               aria-label={prefs.reader ? '收起对话' : '显示对话'}
@@ -1340,6 +1426,8 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
           ) : null}
           {treeId && (
             <Canvas
+              active={active}
+              scope={scope}
               key={treeId}
               nodes={nodes}
               edges={edges}
@@ -1376,7 +1464,7 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
           )}
           </>}
         </main>
-        {prefs.reader && treeId && (
+        {prefs.reader && treeId && !showingCodemap && (
           <>
             <div
               className="st-split"
@@ -1419,7 +1507,7 @@ export function StudyPage({ study, nativeFrame, nativeSessionKey }) {
           path={path}
           frame={nativeFrame}
           sessionKey={nativeSessionKey}
-          visible={prefs.reader && !!treeId}
+          visible={prefs.reader && !!treeId && !showingCodemap}
           width={prefs.width}
           readingState={{
             position: device.current.scroll[active],

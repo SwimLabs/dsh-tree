@@ -17,6 +17,7 @@ async function main() {
   }
   try {
     const log = fs.readFileSync(process.env.DSH_QA_LOG, 'utf8')
+    await require('./full-cards.cjs')(page)
     await page.goto(log.match(/http:\/\/\S+/)[0])
     await page.keyboard.press('Escape')
     await page.getByText('新会话', { exact: true }).first().click()

@@ -11,6 +11,7 @@ const { chromium } = require('playwright-core')
   page.on('pageerror', error => errors.push(error.message))
   try {
     const log = fs.readFileSync(process.env.DSH_QA_LOG || process.env.TEMP + '/study-tree-native-qa.log', 'utf8')
+    await require('./full-cards.cjs')(page)
     await page.goto(log.match(/http:\/\/[^\s]+/)[0])
     await page.waitForTimeout(700)
     await page.keyboard.press('Escape')

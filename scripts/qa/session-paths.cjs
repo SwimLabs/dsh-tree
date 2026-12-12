@@ -55,6 +55,7 @@ async function waitForLog(sessionId, questions) {
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
   try {
     const log = fs.readFileSync(process.env.DSH_QA_LOG || path.join(process.env.TEMP, 'study-tree-native-qa.log'), 'utf8')
+    await require('./full-cards.cjs')(page)
     await page.goto(log.match(/http:\/\/\S+/)[0])
     await page.keyboard.press('Escape')
     await page.getByText('新会话', { exact: true }).first().click()
@@ -74,6 +75,9 @@ async function waitForLog(sessionId, questions) {
     await send(rootInput, messages[0])
     await editor(card).waitFor()
     const header = page.locator(card + ' .st-card-head')
+    // Streaming pins the body to the bottom. Check the header against the
+    // question at the top, independent of the final answer's scroll height.
+    await page.locator(card + ' .st-body').evaluate(el => { el.scrollTop = 0 })
     const titleBounds = await activeTitle.boundingBox()
     const tabsBounds = await header.getByRole('group', { name: '卡片视图' }).boundingBox()
     const headerBounds = await header.boundingBox()

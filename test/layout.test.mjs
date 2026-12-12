@@ -151,3 +151,37 @@ test('长回答展开为下方节点让位，保持列坐标并避免连续后�
   assert.deepEqual(adaptLayout(settled, 'root', settled.root), positions)
   assert.deepEqual(adaptLayout(settled, 'missing', settled.root), positions)
 })
+
+test('深浅交错的兄弟按每层轮廓排布，不为另一层的宽卡预留整列', () => {
+  const nodes = [...tree, { id: 'bb', parentId: 'b' }]
+  const widths = { root: 290, a: 760, b: 290, aa: 290, bb: 760 }
+  const dims = Object.fromEntries(nodes.map(n => [n.id, { width: widths[n.id], height: 110 }]))
+  const p = arrange(nodes, dims)
+  assert.equal(p.b.x - p.a.x - widths.a, 72)
+  assert.equal(p.bb.x - p.aa.x - widths.aa, 72)
+  assert.equal(p.aa.x + widths.aa / 2, p.a.x + widths.a / 2)
+  assert.equal(p.bb.x + widths.bb / 2, p.b.x + widths.b / 2)
+})
+
+test('多分支、混合引用和多根树保持所有卡片间距，顺序确定', () => {
+  for (const mixed of [false, true]) {
+    const nodes = Array.from({ length: 420 }, (_, i) => ({
+      id: 't' + i, parentId: !i || (mixed && i === 1) ? null : 't' + Math.floor((i - 1) / 3),
+      branchKind: mixed && i % 4 === 0 ? 'quote' : 'card',
+    }))
+    const dims = Object.fromEntries(nodes.map(({ id }, i) =>
+      [id, { width: i % 7 === 0 ? 768 : 296, height: i % 5 === 0 ? 512 : 112 }]))
+    const placed = arrange(nodes, dims)
+    assert.deepEqual(arrange(nodes, dims), placed)
+    for (const [i, a] of nodes.entries()) for (const b of nodes.slice(i + 1)) {
+      const p = placed[a.id], q = placed[b.id]
+      assert.ok(p.x + dims[a.id].width + 48 <= q.x || q.x + dims[b.id].width + 48 <= p.x ||
+        p.y + dims[a.id].height + 48 <= q.y || q.y + dims[b.id].height + 48 <= p.y)
+    }
+  }
+})
+
+test('很深的单链不递归展开、不按每个节点复制整条分支', () => {
+  const line = Array.from({ length: 12000 }, (_, i) => ({ id: 'n' + i, parentId: i ? 'n' + (i - 1) : null }))
+  assert.deepEqual(arrange(line).n11999, { x: 0, y: 11999 * (DEFAULT_CARD_SIZE.height + 88) })
+})

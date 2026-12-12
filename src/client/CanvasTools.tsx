@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Panel, useReactFlow, useStore } from '@xyflow/react'
 import { Plus, Minus, LocateFixed, Scan, Network, ListTree, ChevronDown, Check, LayoutGrid, Maximize2 } from 'lucide-react'
+import { FocusButton } from './CanvasNavigation'
 import { MaterialIcon } from './MaterialCard'
 import { materialLabel } from '../material.js'
 import type { Material } from './tree'
@@ -83,7 +84,7 @@ function AddCardMenu({ onAdd }: { onAdd: (kind: Material['kind']) => void }) {
   </>
 }
 
-export function CanvasTools({ focusCurrent, edgeStyle, onEdgeStyle, onArrange, onExpandAll, hiddenCount, onAddCard, viewMode, onViewMode }) {
+export function CanvasTools({ focus, focusCurrent, edgeStyle, onEdgeStyle, onArrange, onExpandAll, hiddenCount, onAddCard, viewMode, onViewMode }) {
   const flow = useReactFlow(), zoom = useStore(s => Math.round(s.transform[2] * 100))
   return <Panel position="bottom-center" className="st-canvas-tools" role="toolbar" aria-label="画布工具">
     <div className="st-zoom-group">
@@ -108,6 +109,7 @@ export function CanvasTools({ focusCurrent, edgeStyle, onEdgeStyle, onArrange, o
       title={hiddenCount ? `展开 ${hiddenCount} 个隐藏节点并重新布局` : '所有节点均已展开'}
       onClick={onExpandAll}><ListTree size={16} aria-hidden /><span>展开全部</span></button>
     <i className="st-tool-divider" />
+    <FocusButton focus={focus} label="聚焦分支" hint="只看当前路径和下一层分支，点节点继续探索" />
     <button aria-label="定位当前节点" title="定位当前节点" onClick={focusCurrent}><LocateFixed size={17} /></button>
     <button aria-label="查看整棵树" title="查看整棵树" onClick={() => flow.fitView({ padding: 0.12, maxZoom: 1, duration: 180 })}><Scan size={17} /></button>
   </Panel>

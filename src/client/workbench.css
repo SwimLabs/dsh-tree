@@ -1,0 +1,234 @@
+/* Shared canvas navigation */
+.st .st-bar, .st .cm-bar {
+  background: var(--st-surface);
+  border-color: var(--st-line);
+  gap: 8px;
+}
+.st .st-bar > strong { flex: 0 1 auto; min-width: 0; }
+.st .st-actions { margin-left: 0; }
+.st-tree-stats, .cm-stats {
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--st-muted);
+}
+.st-tree-stats { margin-left: auto; }
+.st-tree-stats > span:last-child,
+.st main:has(.react-flow[data-focus=branch]) .st-tree-stats > span:first-child { display: none; }
+.st main:has(.react-flow[data-focus=branch]) .st-tree-stats > span:last-child { display: inline; color: var(--st-path); }
+.st .st-bar .st-reader-switch { margin-left: 2px; flex: none; }
+.st .st-search-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  color: var(--st-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.st .st-search-btn kbd {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid var(--st-stroke);
+  font: 12px monospace;
+}
+.st .st-graph-search {
+  box-sizing: border-box;
+  position: fixed;
+  inset: min(18vh, 142px) auto auto 50%;
+  translate: -50% 0;
+  padding: 0;
+  width: min(510px, 100vw - 28px);
+  margin: 0;
+  background: var(--st-surface);
+  border: 1px solid var(--st-stroke);
+  box-shadow: 0 12px 68px #080e1933;
+  border-radius: 14px;
+  color: var(--st-ink);
+}
+.st-graph-search::backdrop { background: #070c1529; }
+.st-graph-search > div { display: flex; gap: 10px; align-items: center; padding: 11px 14px; border-bottom: 1px solid var(--st-line); }
+.st .st-graph-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  font-size: 15px;
+  outline: none;
+  color: inherit;
+}
+.st-graph-search section { max-height: min(48vh, 370px); overflow-y: auto; padding: 6px; scrollbar-width: thin; }
+.st .st-graph-search button[role=option] {
+  display: grid;
+  text-align: left;
+  gap: 3px;
+  width: 100%;
+  height: auto;
+  padding: 9px 11px;
+  border-radius: 7px;
+  font-size: 14px;
+}
+.st-graph-search strong, .st-graph-search small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-graph-search small, .st-graph-search p { font-size: 12px; color: var(--st-muted); }
+.st-graph-search p { padding: 6px 12px; }
+.st .st-graph-search button[aria-selected=true], .st button.st-graph-focus[aria-pressed=true] {
+  color: var(--st-path);
+  background: color-mix(in srgb, var(--st-path) 12%, var(--st-surface));
+}
+.st .st-canvas-tools, .st .cm-hint-panel {
+  border: 1px solid var(--st-stroke);
+  background: var(--st-surface);
+  border-radius: 11px;
+  box-shadow: var(--st-elevation);
+  gap: 2px;
+  padding: 5px;
+  margin-bottom: 20px;
+}
+.st .cm-hint-panel { width: max-content; max-width: 100%; }
+.st .cm-hint-panel button.st-graph-focus { display: flex; gap: 6px; padding: 0 10px; font-size: 13px; width: max-content; white-space: nowrap; }
+.st .cm-hint-panel button.cm-zoom-value { width: 48px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--st-ink); }
+.cm-hint-panel .st-tool-divider { width: 1px; height: 16px; margin: 0 5px; background: var(--st-stroke); }
+.st .st-canvas-tools .st-mode-switch button[aria-pressed=true] { color: var(--st-path); }
+.st .st-compact-type { margin: 0; padding: 0; background: none; font-size: 12px; gap: 7px; }
+.st .st-compact-type svg { width: 15px; height: 15px; }
+.st .st-compact-title { font-weight: 610; font-size: 15px; line-height: 1.4; }
+.st .st-compact-sub { color: var(--st-muted); font-size: 12px; }
+.st .st-card.compact { border-radius: 12px; }
+.st .st-card.compact.active { box-shadow: 0 0 0 1px var(--st-mark, var(--st-path)), var(--st-elevation); }
+.st .st-title-icon { color: var(--st-path); background: transparent; }
+
+/* Functions and code */
+.st .cm-bar-btn { font-size: 13px; }
+.st .cm-bar-btn[title="手动添加函数节点"] { border: 1px solid var(--st-stroke); margin-inline: 3px 6px; }
+.st .cm-title-input { font-size: 15px; }
+.st .cm-code-line { font-size: 12.5px; color: var(--st-ink); }
+.st .cm-fn-head { position: relative; padding: 10px 10px 8px 12px; gap: 2px; }
+.cm-function-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 27px;
+  height: 27px;
+  border-radius: 7px;
+  background: var(--st-soft);
+  color: var(--st-muted);
+  border: 1px solid var(--st-line);
+  font: italic 700 19px/1.1 Georgia, serif;
+}
+.cm-fn-head .cm-function-icon { position: absolute; top: 13px; left: 12px; }
+.cm-fn-title-row { padding-left: 34px; }
+.cm-fn-head .cm-fn-name { font-size: 14px; letter-spacing: -.025em; }
+.cm-fn-head .cm-fn-parens { color: inherit; }
+.cm-node.selected .cm-function-icon, .cm-inspector-head .cm-function-icon {
+  color: var(--st-path);
+  border-color: transparent;
+  background: color-mix(in srgb, var(--st-path) 13%, var(--st-surface));
+}
+.st .st-card.compact:not(.active,.onpath,[data-mark]) .st-compact-shell[data-type=turn] {
+  --type-color: var(--st-muted);
+}
+.cm-fn-head .cm-role-pill { color: var(--cm-accent); background: transparent; border: 0; padding: 0; }
+.cm-fn-head .cm-fn-sub { color: var(--st-muted); font: 11px/15px var(--cm-mono); }
+.cm-view .cm-node { border-color: light-dark(#d7dae1, #41434b); box-shadow: var(--st-elevation); }
+.cm-view .cm-node.cm-rel-dim { opacity: .6; }
+.cm-view .cm-node:is(.cm-rel-upstream,.cm-rel-downstream) { border-color: color-mix(in srgb, var(--st-path) 44%, var(--st-stroke)); }
+.cm-view .cm-node:hover { border-color: var(--st-muted); }
+.cm-view .cm-node:is(.selected, .cm-rel-hover-target) { border-color: var(--st-path); box-shadow: 0 0 0 1px var(--st-path); }
+.st .cm-code-line.active { background: color-mix(in srgb, var(--st-path) 15%, var(--cm-code-bg)); }
+.st .cm-inspector-head { padding: 17px 18px 10px; gap: 10px; border: 0; }
+.st .cm-inspector-head strong { font-size: 16px; letter-spacing: -.02em; }
+.st .cm-inspector-fields { padding: 16px 18px; }
+.st .cm-inspector-fields .cm-detail-section { gap: 20px; }
+.cm-list-section { gap: 9px; min-width: 0; }
+.cm-list-section .cm-param-edit { border-color: var(--st-stroke); }
+.cm-list-section .cm-param-name { background: none; line-height: 20px; }
+.cm-sample {
+  display: grid;
+  grid-area: 2 / 1 / 3 / -1;
+  min-width: 0;
+  max-height: 36vh;
+  overflow: auto;
+  scrollbar-width: thin;
+  background: var(--st-surface);
+  border-top: 1px solid var(--st-line);
+}
+.cm-sample pre, .st .cm-inspector-fields .cm-sample textarea.cm-param-val {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 11px 13px;
+  border: 0;
+  background: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  font: 13px/1.6 var(--cm-mono);
+  max-height: none;
+  tab-size: 2;
+  color: var(--st-ink);
+}
+.cm-sample pre { pointer-events: none; min-width: 0; }
+.cm-sample:focus-within pre { display: none; }
+.cm-sample:not(:focus-within):has(pre) textarea { opacity: 0; }
+.st .cm-section-head button { display: inline-flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; color: var(--st-path); background: transparent; border: none; }
+.st .cm-inspector-ai { flex-shrink: 0; padding: 14px 18px 18px; border: 0; background: none; gap: 10px; }
+.st .cm-drill-btn { height: 36px; background: var(--st-soft); border-color: var(--st-stroke); color: var(--st-ink); font-size: 13px; }
+.st .cm-node-patch-form { padding: 5px 6px 5px 11px; border-color: var(--st-stroke); background: var(--st-canvas); }
+.st .cm-node-patch-form input { font-size: 13px; }
+.st .cm-node-patch-form button { background: var(--st-path); color: light-dark(white, #0e1b37); }
+.cm-inspector-foot[hidden] { display: none; }
+.cm-ai-bar textarea { resize: vertical; flex: 1; max-height: 25vh; color: var(--st-ink); font: inherit; padding: 7px 12px; }
+.st .cm-view.is-empty .cm-ai-bar textarea {
+  grid-column: 1 / -1;
+  min-height: 100px;
+  padding: 14px 16px;
+  font-size: 14px;
+  background: var(--st-surface);
+  box-shadow: var(--st-elevation);
+}
+.st .cm-view.is-empty .cm-empty-manual { grid-area: 3 / 1; justify-self: start; }
+.cm-welcome-flow {
+  display: grid;
+  margin: 0 auto 24px;
+  width: max-content;
+  grid-template-columns: 42px 46px 36px;
+  align-items: center;
+  gap: 10px 0;
+  color: var(--st-path);
+}
+.cm-welcome-flow span { display: grid; place-items: center; background: var(--st-surface); border: 1px solid var(--st-stroke); font: italic 600 22px Georgia; height: 36px; border-radius: 10px; }
+.cm-welcome-flow span:first-child { background: var(--st-path); color: light-dark(white, #0e1b37); height: 42px; }
+.cm-welcome-flow :is(span:first-child, svg) { grid-row: 1 / 3; }
+.cm-welcome h3 { font-size: 23px; }
+@container study-workspace (max-width: 1120px) {
+  .st .cm-bar .st-search-btn :is(span, kbd) { display: none; }
+  .st .cm-stats { display: none; }
+}
+@container study-workspace (max-width: 880px) {
+  .st .st-canvas-tools .st-layout-action:not(.st-mode-switch *) span,
+  .st .st-canvas-tools .st-edge-trigger span { display: none; }
+  .st .cm-bar .cm-back span { display: none; }
+  .st .cm-bar { gap: 2px; }
+}
+@container study-workspace (max-width: 740px) {
+  .st .cm-inspector-ai { padding: 8px 12px; }
+  .st .cm-inspector-head { padding: 8px 12px 2px; }
+  .st .cm-inspector-fields { padding: 10px 12px; }
+  .st .cm-hint-panel { margin-bottom: 6px; padding: 2px; }
+  .st .cm-bar-btn:not(.cm-bar-primary) span { display: none; }
+}
+@container study-workspace (max-width: 590px) {
+  .st .st-tree-stats, .st .st-search-btn :is(span, kbd) { display: none; }
+  .st .st-bar .st-search-btn { margin-left: auto; }
+  .st .cm-bar-btn[title="手动添加函数节点"] { margin: 0; border: none; }
+  .st .cm-hint-panel .st-tool-divider { margin-inline: 2px; }
+  .st .cm-bar .cm-bar-actions > button { padding: 0 6px; }
+  .st .cm-bar .cm-bar-primary span { display: none; }
+  .st .cm-view.is-empty .cm-empty-manual { grid-area: auto; justify-self: center; }
+}

@@ -27,7 +27,9 @@ The first answer about a new topic often introduces unfamiliar ideas. Select a p
 [![DSH screenshot showing the Knowledge Map with a main path, a quoted branch, and resource cards](docs/assets/knowledge-map.png)](docs/assets/knowledge-map.png)
 
 - **Go from overview to full text.** Scan the tree as compact cards, then double-click a card to expand it. Select a node to read its conversation path from the root in the side panel.
-- **Keep study materials next to the question.** Organize Q&A, editable notes, Markdown, and code cards along branches. Export the current path as Markdown when you want to review it elsewhere.
+- **Navigate a large tree.** Click Search or press `/` outside an editor. Use the arrow keys and Enter to jump to a result. Focus shows the current path and the next level of branches. Esc restores your previous view. Dragging and auto-layout in Focus change only the temporary positions. Edits and card sizes still persist.
+- **Keep study materials next to the question.** Organize Q&A, editable notes, Markdown, and code cards along branches. A Markdown path export uses the material and note revisions the branch cited. Exporting the whole tree uses the latest content.
+- **Compare drafts.** If another window changes a note or material, compare the local draft with the saved version before choosing which one to keep.
 - **One session file holds the entire tree.** Conversation turns, materials, and parent links are appended to the same session log. Reopening the session reconstructs the tree, and following up from an older card inherits the conversation history along its ancestor path.
 
 ## 🧩 Code Map
@@ -37,8 +39,10 @@ Suppose you are reading `selectIntervals()` and want to understand why it sorts 
 [![DSH screenshot showing call edges from individual lines of code to their target functions](docs/assets/code-map.png)](docs/assets/code-map.png)
 
 - **See which line makes the call.** Function cards show the relevant code, with edges linking call sites to target functions. Hover over a line or edge to see the relationship.
+- **Trace a call chain.** Press `/` to find functions by name, module or file. Selecting a hidden function opens its branch. Focus shows direct callers and callees. Select a neighbouring function to keep tracing.
 - **Inspect inputs and outputs.** View and edit example arguments and return values, or ask the AI to fill in examples for a walkthrough.
 - **Explore one piece at a time.** Edit function cards and reconnect edges, or ask the AI to drill into a single line or function before returning to the Knowledge Map.
+- **Resume and undo.** You can return to the tree during generation. With session storage available, refreshing the same tab reconnects to the pending request. Undo the last AI update before making another edit or reloading the page.
 
 <sub>Both screenshots were captured in DSH with sample data in an isolated workspace.</sub>
 

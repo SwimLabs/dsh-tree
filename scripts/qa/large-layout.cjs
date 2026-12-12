@@ -10,6 +10,7 @@ async function run() {
     const page = await browser.newPage({ viewport: { width: 1640, height: 1000 } })
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
+    await require('./full-cards.cjs')(page)
     await page.goto(url)
     await page.keyboard.press('Escape')
     await page.getByText('新会话', { exact: true }).first().click()
@@ -90,7 +91,17 @@ async function run() {
     for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) {
       assert.ok(a.x + a.w + 47 <= b.x || b.x + b.w + 47 <= a.x || a.y + a.h + 47 <= b.y || b.y + b.h + 47 <= a.y)
     }
-    await select(total - 1)
+    await page.getByRole('button', { name: '聚焦分支' }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.st-card').length === 4)
+    await page.getByRole('button', { name: '查找节点', exact: true }).click()
+    const search = page.getByRole('combobox', { name: '查找节点' })
+    await search.fill(title(total - 1))
+    await search.press('Enter')
+    await active.locator('.st-question[title="' + title(total - 1) + '"]').waitFor()
+    await page.waitForFunction(() => document.querySelectorAll('.st-card').length === 5)
+    await page.getByRole('button', { name: '退出聚焦' }).click()
+    await page.waitForFunction(n => document.querySelectorAll('.st-card').length === n, total)
+    await page.getByRole('button', { name: '定位当前节点', exact: true }).click()
     await active.locator('.st-turn-flow').getByText(/第三段是最终结果/).waitFor()
     assert.deepEqual(errors, [])
     console.log('大树实测：%d 张卡片，根节点附近挂载 %d 份回复；折叠、拖动、展开和远端正文回读通过。', total, sample.replies)

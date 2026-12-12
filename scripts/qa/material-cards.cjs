@@ -141,6 +141,7 @@ async function main() {
   }
   try {
     const log = fs.readFileSync(process.env.DSH_QA_LOG, 'utf8')
+    await require('./full-cards.cjs')(page)
     await page.goto(log.match(/http:\/\/\S+/)[0])
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
     await page.keyboard.press('Escape')
@@ -447,7 +448,10 @@ async function main() {
         assert.equal(rootText.includes(latestNote), mode !== '原文')
         assert.equal(rootText.includes(finalText), mode !== '我的笔记')
         assert.equal(sections.get(leaf)?.split(finalText).length, 2, '没有笔记的问答应只导出一次原文')
-        assert.equal(sections.get('复习笔记')?.split(newText).length, 2, '资料卡应只保留一份当前内容')
+        const note = sections.get('复习笔记')
+        const [expected, excluded] = scope === '导出当前路径' ? [oldText, newText] : [newText, oldText]
+        assert.equal(note?.split(expected).length, 2, '路径应导出引用版本，整树应导出当前版本')
+        assert.ok(!note.includes(excluded))
         if (scope === '导出当前路径') {
           assert.deepEqual([...sections.keys()], [root, '复习笔记', leaf])
         } else {

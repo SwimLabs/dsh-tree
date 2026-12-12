@@ -59,6 +59,21 @@ function exportAnswer(entries, node: Turn) {
   return reason?.error?.message || reason?.message || node.error || '生成失败'
 }
 
+export async function loadHistoryThrough(session, eventSource, firstSeq: number) {
+  await session.loadThrough(firstSeq)
+  // If an ordinary history-page request already owns the loader,
+  // loadThrough returns immediately. Join that request before retrying.
+  let window = eventSource.getSnapshot()
+  if (window.hasMore && (window.entries[0]?.event.seq ?? Infinity) > firstSeq) {
+    await session.loadOlder()
+    await session.loadThrough(firstSeq)
+    window = eventSource.getSnapshot()
+    if (window.hasMore && (window.entries[0]?.event.seq ?? Infinity) > firstSeq)
+      throw new Error('未能载入完整的会话历史，请重试')
+  }
+  return window.entries
+}
+
 // The viewport only observes visible cards. Export has its own short-lived
 // references, paging each required session once (including legacy forks).
 export async function loadExportAnswers(sessions, cards: ExportCard[], notesOnly: boolean) {
@@ -80,18 +95,8 @@ export async function loadExportAnswers(sessions, cards: ExportCard[], notesOnly
     await sessions.using(id, { source: 'studyTree.export' }, async ref => {
       const { session, eventSource } = await ref.ready
       const firstSeq = group.reduce((seq, { node }) => Math.min(seq, node.startSeq ?? 0), Infinity)
-      await session.loadThrough(firstSeq)
-      // If an ordinary history-page request already owns the loader,
-      // loadThrough returns immediately. Join that request before retrying.
-      let window = eventSource.getSnapshot()
-      if (window.hasMore && (window.entries[0]?.event.seq ?? Infinity) > firstSeq) {
-        await session.loadOlder()
-        await session.loadThrough(firstSeq)
-        window = eventSource.getSnapshot()
-        if (window.hasMore && (window.entries[0]?.event.seq ?? Infinity) > firstSeq)
-          throw new Error('未能载入完整的会话历史，请重试')
-      }
-      for (const { card, node } of group) card.original = exportAnswer(window.entries, node)
+      const entries = await loadHistoryThrough(session, eventSource, firstSeq)
+      for (const { card, node } of group) card.original = exportAnswer(entries, node)
     })
   }
 }

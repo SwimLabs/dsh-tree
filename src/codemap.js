@@ -123,7 +123,25 @@ export function syncBodyFromText(existingBody, text) {
       assigned[i] = prev[matchIdx].id
     }
   }
-  // Pass 2: in-place edits at the same index keep their original ID.
+  // Moving a call and editing its arguments in the same paste should move
+  // its edge too. Only match unambiguous, single-call lines by callee.
+  function uniqueCalls(lines) {
+    const calls = new Map()
+    lines.forEach((code, index) => {
+      const names = Array.from(code.matchAll(/(?<![\w$.])([\w$]+(?:\.[\w$]+)*)\s*\(/g), m => m[1])
+        .filter(name => !['if', 'for', 'while', 'catch', 'switch', 'return'].includes(name))
+      if (names.length === 1) calls.set(names[0], calls.has(names[0]) ? -1 : index)
+    })
+    return calls
+  }
+  const original = uniqueCalls(prev.map(line => line.code))
+  for (const [name, index] of uniqueCalls(rawLines)) {
+    const old = original.get(name)
+    if (index < 0 || old == null || old < 0 || assigned[index] || usedPrev.has(old)) continue
+    assigned[index] = prev[old].id
+    usedPrev.add(old)
+  }
+  // In-place edits at the same index keep their original ID.
   for (let i = 0; i < rawLines.length; i++) {
     if (assigned[i]) continue
     if (i < prev.length && !usedPrev.has(i)) {
@@ -131,7 +149,7 @@ export function syncBodyFromText(existingBody, text) {
       assigned[i] = prev[i].id
     }
   }
-  // Pass 3: allocate fresh IDs for brand-new lines.
+  // Allocate fresh IDs for brand-new lines.
   const usedIds = new Set(prev.map(line => line.id))
   let nextNum = 1
   return rawLines.map((code, i) => {
@@ -378,9 +396,58 @@ export function extractCodemapFromMarkdown(text) {
   return tagged ?? inferred ?? decode(text, '')
 }
 
-export function applyCodemapReply(doc, text, kind, targetId) {
+// Be tolerant when reading legacy documents, but never silently drop parts
+// of an AI response. A missing endpoint or call site changes the graph.
+function validateReplyGraph(doc, next, data, kind, targetId) {
+  const full = kind === 'generate'
+  const added = (full ? data.nodes : data.upsertNodes) ?? []
+  const links = (full ? data.edges : data.upsertEdges) ?? []
+  if (!Array.isArray(added) || !Array.isArray(links)) throw new Error('函数和连线必须是数组')
+  const nodes = new Map(next.nodes.map(n => [n.id, n]))
+  const existing = new Set(doc.nodes.map(n => n.id))
+  const oldEdges = new Map(doc.edges.map(e => [e.id, e]))
+  const ids = new Set()
+  for (const raw of added) {
+    const id = normalizeNode(raw)?.id
+    if (!id || !nodes.has(id) || ids.has(id)) throw new Error('函数 ID 缺失或重复，已保留原图')
+    ids.add(id)
+  }
+  const edges = new Map()
+  for (const raw of links) {
+    const old = typeof raw?.id === 'string' && oldEdges.get(raw.id.trim())
+    const edge = normalizeEdge(old ? { ...old, ...raw } : raw, nodes)
+    if (!edge || edges.has(edge.id)) throw new Error('连线重复或引用了不存在的函数，已保留原图')
+    if ((raw.sourceLine != null || raw.sourceStep != null) && !edge.sourceStep)
+      throw new Error('连线引用的代码行不存在，已保留原图')
+    edges.set(edge.id, edge)
+  }
+  if (kind !== 'drilldown') return
+  if (!existing.has(targetId) || !ids.size || data.removeNodeIds?.length || data.removeEdgeIds?.length ||
+      ['title', 'focus', 'direction'].some(k => k in data) || [...ids].some(id => existing.has(id)) ||
+      [...edges.values()].some(e => oldEdges.has(e.id) || !ids.has(e.target) || (e.source !== targetId && !ids.has(e.source)))) {
+    throw new Error('钻取只能追加当前函数的下游调用，已保留原图')
+  }
+  const reachable = new Set([targetId])
+  for (const source of reachable) {
+    for (const edge of edges.values()) if (edge.source === source) reachable.add(edge.target)
+  }
+  if (reachable.size !== ids.size + 1) throw new Error('钻取结果包含未连接的函数，已保留原图')
+}
+
+export function applyCodemapReply(doc, text, kind, targetId, base = doc) {
   const reply = extractCodemapFromMarkdown(text)
   if (!reply) throw new Error('AI 回复缺少可读取的调用图代码块')
+  if (base !== doc) {
+    // Ignore layout edits while the model is running. Never let the response
+    // replace a newer version of the fields it was asked to edit.
+    const inputs = graph => {
+      const nodes = graph.nodes.filter(n => !targetId || n.id === targetId)
+        .map(({ position, width, height, collapsed, bodyCollapsed, ...n }) =>
+          kind === 'drilldown' ? [n.id, n.symbol, n.file, n.body, n.steps] : n)
+      return JSON.stringify(targetId ? nodes : { ...graph, nodes })
+    }
+    if (inputs(base) !== inputs(doc)) throw new Error('等待期间图中内容已更改。已保留你的编辑，请重新发起请求。')
+  }
   if (kind === 'examples') {
     if (!doc.nodes.some(node => node.id === targetId)) throw new Error('目标函数已移除')
     const patch = reply.kind === 'patch' && Array.isArray(reply.data.upsertNodes)
@@ -404,8 +471,24 @@ export function applyCodemapReply(doc, text, kind, targetId) {
       && !['title', 'focus', 'direction'].some(key => typeof reply.data[key] === 'string')) {
       throw new Error('调用图补丁缺少可应用的修改')
     }
-    next = applyCodemapPatch(doc, reply.data)
+    const patch = { ...reply.data }
+    for (const key of ['upsertNodes', 'upsertEdges', 'removeNodeIds', 'removeEdgeIds']) {
+      if (key in patch && !Array.isArray(patch[key])) throw new Error('调用图补丁字段格式不正确，已保留原图')
+    }
+    if (Array.isArray(patch.upsertNodes)) {
+      patch.upsertNodes = patch.upsertNodes.map(raw => {
+        const { position, width, height, collapsed, bodyCollapsed, ...node } = raw ?? {}
+        return node
+      })
+    }
+    if (kind === 'patch' && targetId && (patch.removeNodeIds?.length || patch.removeEdgeIds?.length ||
+        patch.upsertEdges?.length || patch.upsertNodes?.some(n => n.id !== targetId) ||
+        ['title', 'focus', 'direction'].some(k => k in patch)))
+      throw new Error('单函数修改涉及其他节点或连线，请使用全图 AI 调整')
+    next = applyCodemapPatch(doc, patch)
+    if (doc.nodes.length && !next.nodes.length) throw new Error('AI 调整不能清空整张图，已保留原图')
   }
+  validateReplyGraph(doc, next, reply.data, kind, targetId)
   const positions = layoutCodemap(next)
   if (kind === 'generate' || next.nodes.every(n => !n.position))
     return { ...next, nodes: next.nodes.map(n => ({ ...n, position: positions[n.id] })) }
@@ -518,6 +601,51 @@ export function visibleCodemapGraph(doc) {
     edges: doc.edges.filter(e => visible.has(e.source) && !byId.get(e.source).collapsed && visible.has(e.target)),
     hiddenCounts,
   }
+}
+
+// Keep existing cards fixed when a branch reopens after layout or a drag.
+// Only a newly visible card whose old place was taken needs a new slot.
+export function restoreCodemapBranches(before, next) {
+  const pinned = new Set(visibleCodemapGraph(before).nodes.map(n => n.id))
+  const visible = visibleCodemapGraph(next)
+  const placed = visible.nodes.filter(n => pinned.has(n.id))
+  if (placed.length === visible.nodes.length) return next
+  const fallback = visible.nodes.some(n => !n.position) ? layoutCodemap(visible, next.direction) : {}
+  const updates = new Map()
+  for (const node of visible.nodes) {
+    if (pinned.has(node.id)) continue
+    const position = newCodemapNodePosition({ direction: next.direction, nodes: placed }, node, null,
+      node.position ?? fallback[node.id])
+    const current = { ...node, position }
+    placed.push(current)
+    updates.set(node.id, current)
+  }
+  return { ...next, nodes: next.nodes.map(n => updates.get(n.id) ?? n) }
+}
+
+export function revealCodemapNode(doc, target) {
+  const visible = new Set(visibleCodemapGraph(doc).nodes.map(n => n.id))
+  if (visible.has(target)) return doc
+  const parents = new Map(doc.nodes.map(n => [n.id, []]))
+  for (const edge of doc.edges) parents.get(edge.target)?.push(edge.source)
+  const queue = [target]
+  const child = new Map([[target, null]])
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i]
+    if (visible.has(id)) {
+      const path = new Set()
+      for (let key = id; key !== target; key = child.get(key)) path.add(key)
+      return restoreCodemapBranches(doc, {
+        ...doc, nodes: doc.nodes.map(n => path.has(n.id) ? { ...n, collapsed: false } : n),
+      })
+    }
+    for (const key of parents.get(id) || []) {
+      if (child.has(key)) continue
+      child.set(key, id)
+      queue.push(key)
+    }
+  }
+  return doc
 }
 
 export function relatedChain(doc, activeId) {
@@ -642,45 +770,59 @@ export function layoutCodemap(doc, direction = doc.direction || 'LR', measuredHe
   }
 
   const horizontal = direction !== 'TB'
-  const gapX = 96
-  const gapY = 48
-  const heightOf = id => measuredHeights.get(id) || estimateNodeHeight(byId.get(id))
-  const positions = Object.create(null)
-  if (horizontal) {
-    const colHeights = depths.map(d => {
-      const list = groups.get(d)
-      return list.reduce((sum, id) => sum + heightOf(id), 0) + Math.max(0, list.length - 1) * gapY
-    })
-    const maxHeight = Math.max(...colHeights, 0)
-    let x = 0
-    depths.forEach((depth, colIdx) => {
-      const list = groups.get(depth)
-      let y = Math.round((maxHeight - colHeights[colIdx]) / 2)
-      for (const id of list) {
-        positions[id] = { x, y }
-        y += heightOf(id) + gapY
+  const height = id => measuredHeights.get(id) || estimateNodeHeight(byId.get(id))
+  const width = id => codemapNodeWidth(byId.get(id))
+  const across = horizontal ? height : width
+  const along = horizontal ? width : height
+  const center = new Map()
+  // Project preferred centres onto a non-overlapping row. Subtracting
+  // cumulative widths turns the gap constraint into a monotone sequence.
+  function align(list, neighbours) {
+    const blocks = []
+    const offsets = []
+    let start = 0
+    for (const id of list) {
+      const offset = start + across(id) / 2
+      offsets.push(offset)
+      start += across(id) + 48
+      const targets = neighbours(id)
+      const ideal = targets.length
+        ? targets.reduce((sum, key) => sum + center.get(key), 0) / targets.length
+        : center.get(id) ?? offset
+      let shift = ideal - offset, count = 1
+      while (blocks.length && blocks.at(-1).shift > shift) {
+        const prev = blocks.pop()
+        shift = (shift * count + prev.shift * prev.count) / (count + prev.count)
+        count += prev.count
       }
-      x += Math.max(...list.map(id => codemapNodeWidth(byId.get(id)))) + gapX
-    })
-  } else {
-    let y = 0
-    const rowWidths = depths.map(depth => {
-      const list = groups.get(depth)
-      return list.reduce((sum, id) => sum + codemapNodeWidth(byId.get(id)), 0) + (list.length - 1) * 48
-    })
-    const maxWidth = Math.max(...rowWidths)
-    for (const [index, depth] of depths.entries()) {
-      const list = groups.get(depth)
-      const span = rowWidths[index]
-      let x = Math.round((maxWidth - span) / 2)
-      let rowH = 0
-      for (const id of list) {
-        positions[id] = { x, y }
-        x += codemapNodeWidth(byId.get(id)) + 48
-        rowH = Math.max(rowH, heightOf(id))
-      }
-      y += rowH + 72
+      blocks.push({ shift, count })
     }
+    let index = 0
+    for (const { shift, count } of blocks) {
+      for (let i = 0; i < count; i++, index++) center.set(list[index], offsets[index] + shift)
+    }
+  }
+  for (const depth of depths) {
+    align(groups.get(depth), id => incoming.get(id).map(p => p.source).filter(key => layer.get(key) < depth))
+  }
+  for (const depth of [...depths].reverse()) {
+    align(groups.get(depth), id => outgoing.get(id).filter(key => layer.get(key) > depth))
+  }
+  // Align straight runs after moving their parents. Keep call-site order.
+  for (const depth of depths.slice(1)) {
+    align(groups.get(depth), id => incoming.get(id).map(p => p.source).filter(key => layer.get(key) < depth))
+  }
+  const min = nodes.reduce((min, n) => Math.min(min, center.get(n.id) - across(n.id) / 2), Infinity)
+  const positions = Object.create(null)
+  let cursor = 0
+  for (const depth of depths) {
+    let extent = 0
+    for (const id of groups.get(depth)) {
+      const cross = Math.round(center.get(id) - across(id) / 2 - min)
+      positions[id] = horizontal ? { x: cursor, y: cross } : { x: cross, y: cursor }
+      extent = Math.max(extent, along(id))
+    }
+    cursor += extent + (horizontal ? 96 : 72)
   }
   return positions
 }
@@ -708,9 +850,22 @@ export function codemapToMarkdown(doc) {
     const cells = [fn, loc, ins, out].map(cell => cell.replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>'))
     return `| ${cells.join(' | ')} |`
   })
+  const names = new Map(map.nodes.map(n => [n.id, n.symbol || n.title]))
+  const details = map.nodes.map(node => {
+    const body = nodeLines(node)
+    const code = body.map(line => line.code).join('\n')
+    const fence = '`'.repeat(Math.max(3, ...Array.from(code.matchAll(/`+/g), match => match[0].length + 1)))
+    const calls = map.edges.filter(edge => edge.source === node.id).map(edge => {
+      const line = body.findIndex(l => l.id === edge.sourceStep)
+      return '- ' + (line < 0 ? '' : 'L' + (line + 1) + ' ') + '→ ' + names.get(edge.target) + (edge.label ? ' · ' + edge.label : '')
+    })
+    return ['#### ' + names.get(node.id), node.symbol && node.title !== node.symbol && node.title,
+      code && [fence, code, fence].join('\n'), calls.join('\n'), node.note].filter(Boolean).join('\n\n')
+  })
   return [
     '```mermaid\n' + lines.join('\n') + '\n```',
     '| 函数 | 位置 | 输入参数（含具体值） | 输出（含具体值） |\n| --- | --- | --- | --- |\n' + rows.join('\n'),
+    ...details,
   ].join('\n\n')
 }
 
@@ -744,7 +899,7 @@ export function buildCodemapGeneratePrompt(topic, existingDoc) {
     '4. 边（`edges`）表示调用关系，**务必用 `sourceLine` 指定从调用方函数 `body` 的哪一行（如 `"l3"`）连出**，这样连线会直接从该行代码右侧指向下游函数！',
     '5. 在回复末尾**必须**输出标准 ```codemap JSON 代码块（仅合法 JSON，无注释）：',
     '```codemap',
-    '{"title":"简短标题","focus":"起点","direction":"LR","nodes":[{"id":"fnA","role":"entry","symbol":"runProfile()","owner":"cli/boot","title":"启动并装配宿主","file":"apps/cli/src/boot.ts","line":24,"body":[{"id":"l1","code":"const cfg = loadProfile(profile)"},{"id":"l2","code":"for (const layer of cfg.layers) {"},{"id":"l3","code":"  if (layer.disabled) continue"},{"id":"l4","code":"  mountPlugin(ctx, layer)"},{"id":"l5","code":"}"},{"id":"l6","code":"return ctx.start()"}]}],"edges":[{"id":"e1","source":"fnA","sourceLine":"l1","target":"fnB","kind":"call"},{"id":"e2","source":"fnA","sourceLine":"l4","target":"fnC","kind":"call"}]}',
+    '{"title":"简短标题","focus":"起点","direction":"LR","nodes":[{"id":"fnA","role":"entry","symbol":"runProfile()","owner":"cli/boot","title":"启动并装配宿主","file":"apps/cli/src/boot.ts","line":24,"body":[{"id":"l1","code":"const cfg = loadProfile(profile)"},{"id":"l2","code":"for (const layer of cfg.layers) {"},{"id":"l3","code":"  if (layer.disabled) continue"},{"id":"l4","code":"  mountPlugin(ctx, layer)"},{"id":"l5","code":"}"},{"id":"l6","code":"return ctx.start()"}]},{"id":"fnB","symbol":"loadProfile()","title":"加载配置"},{"id":"fnC","symbol":"mountPlugin()","title":"挂载插件"}],"edges":[{"id":"e1","source":"fnA","sourceLine":"l1","target":"fnB","kind":"call"},{"id":"e2","source":"fnA","sourceLine":"l4","target":"fnC","kind":"call"}]}',
     '```',
     ...(hasExisting ? ['', '当前已有调用图供参考：', '```json', serializeCodemap(existingDoc), '```'] : []),
   ].join('\n')
@@ -762,9 +917,10 @@ export function buildCodemapDrilldownPrompt(doc, nodeId, lineId = '', instructio
     ...(instruction.trim() ? [`- 额外要求：${instruction.trim()}`] : []),
     '',
     ioExampleInstruction,
-    '请读取真实源码，补充被调用的 1–4 个关键函数节点（带 `symbol`、`owner`、`file`、`line` 和提炼后的极简骨架代码 `body`），并用 `sourceLine` 连上边，仅输出 ```codemap-patch JSON 块：',
+    '只允许追加新 ID 的节点及从该函数通向新节点的连线。请读取真实源码，补充被调用的 1–4 个关键函数节点（带 `symbol`、`owner`、`file`、`line` 和提炼后的极简骨架代码 `body`），并用 `sourceLine` 连上边，仅输出 ```codemap-patch JSON 块：',
     '```codemap-patch',
-    '{"upsertNodes":[{"id":"...","role":"call","symbol":"...","owner":"...","title":"...","file":"...","line":1,"body":[{"id":"l1","code":"..."}]}],"upsertEdges":[{"id":"...","source":"' + target.id + '",' + (line ? `"sourceLine":"${line.id}",` : '') + '"target":"...","kind":"call"}]}',
+    JSON.stringify({ upsertNodes: [{ id: 'newFn', role: 'call', symbol: 'newFn()', body: [{ id: 'l1', code: 'return value' }] }],
+      upsertEdges: [{ source: target.id, ...(line && { sourceLine: line.id }), target: 'newFn', kind: 'call' }] }),
     '```',
     '',
     '当前完整调用图：',
@@ -778,7 +934,7 @@ export function buildCodemapPatchPrompt(doc, nodeId, instruction) {
   const target = nodeId ? doc.nodes.find(n => n.id === nodeId) : null
   return [
     `请根据以下要求对调用图进行**定点局部修改**（不要推倒重画未涉及的节点）：`,
-    ...(target ? [`- 聚焦函数：\`${target.id}\`（\`${target.symbol || target.title}\`）`] : []),
+    ...(target ? [`- 聚焦函数：\`${target.id}\`（\`${target.symbol || target.title}\`）。只用 upsertNodes 更新这个函数，禁止增删节点、修改连线或图属性。`] : []),
     `- 修改要求：${instruction.trim()}`,
     '',
     ioExampleInstruction,

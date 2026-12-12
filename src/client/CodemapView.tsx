@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ReactFlow,
+  useStore,
   ConnectionLineType,
   SmoothStepEdge,
+  BaseEdge,
   type SmoothStepEdgeProps,
   Handle,
   Position,
@@ -23,18 +25,19 @@ import {
   Network,
   Scan,
   Trash2,
-  GitBranch,
+  Sparkles,
+  Undo2,
   CornerDownRight,
   SlidersHorizontal,
   X,
   FileCode2,
   Send,
-  Layers,
   Loader2,
   Workflow,
   ChevronUp,
   Code2,
 } from 'lucide-react'
+import { CanvasSearch, FocusButton, frameCanvas, useGraphFocus, useCanvasNodes } from './CanvasNavigation'
 import {
   CODEMAP_ROLES,
   CODEMAP_EDGE_KINDS,
@@ -49,6 +52,8 @@ import {
   applyCodemapPatch,
   removeCodemapNode,
   visibleCodemapGraph,
+  restoreCodemapBranches,
+  revealCodemapNode,
   relatedChain,
   layoutCodemap,
   newCodemapNodePosition,
@@ -57,6 +62,9 @@ import {
   buildCodemapDrilldownPrompt,
   buildCodemapPatchPrompt,
 } from '../codemap.js'
+import { edgeDetour, roundedRoute } from './edgeRoute'
+import { adaptLayout, type Rect } from './adaptive'
+import { CanvasMiniMap } from './CanvasMiniMap'
 import { CanvasBackground } from './CanvasBackground'
 import { useAdaptiveNodes } from './useAdaptiveNodes'
 import { bindRightPan } from './rightPan'
@@ -104,7 +112,7 @@ function renderSkeletonTokens(text: string) {
     const tok = m[0]
     let cls = ''
     if (tok.startsWith('//') || tok.startsWith('#')) cls = 'cm-tok-cmt'
-    else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) cls = 'cm-tok-str'
+    else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) cls = text.slice(m.index + tok.length).trimStart().startsWith(':') ? 'cm-tok-fn' : 'cm-tok-str'
     else if (/^\d/.test(tok) || LIT_SET.has(tok)) cls = 'cm-tok-lit'
     else if (KW_SET.has(tok)) cls = 'cm-tok-kw'
     else if (text.slice(m.index + tok.length).trimStart().startsWith('(')) cls = 'cm-tok-fn'
@@ -144,7 +152,7 @@ const CodemapNodeCard = React.memo(function CodemapNodeCard({ data }: any) {
   const fnName = node.symbol || node.title
   const { base: fnBase, parens: fnParens } = splitFnName(fnName)
   const lines: { id: string; code: string }[] = nodeLines(node)
-  const roleShort = node.role !== 'call' ? CODEMAP_ROLES[node.role as keyof typeof CODEMAP_ROLES]?.short : ''
+  const roleShort = node.role !== 'call' && fnBase.length <= 13 ? CODEMAP_ROLES[node.role as keyof typeof CODEMAP_ROLES]?.short : ''
   const linkedCount = linkedSteps.size
   const updateHandles = useUpdateNodeInternals()
   const handles = JSON.stringify(lines.map(line => [line.id, linkedSteps.has(line.id) || !isStructuralOnly(line.code)]))
@@ -192,7 +200,7 @@ const CodemapNodeCard = React.memo(function CodemapNodeCard({ data }: any) {
 
       <div className="cm-fn-head cm-grip">
         <div className="cm-fn-title-row">
-          <span className="cm-role-dot" aria-hidden />
+          <span className="cm-function-icon" title={CODEMAP_ROLES[node.role]?.label} aria-hidden>ƒ</span>
           <code className="cm-fn-name" title={fnName}>
             <span>{fnBase}</span>
             {fnParens && <span className="cm-fn-parens">{fnParens}</span>}
@@ -257,6 +265,13 @@ const CodemapNodeCard = React.memo(function CodemapNodeCard({ data }: any) {
           </div>
         )}
       </div>
+
+      {!lines.length && (
+        <div className="cm-no-body">
+          <Code2 size={18} aria-hidden />
+          <span>{node.title !== node.symbol ? node.title : '暂无骨架代码'}</span>
+        </div>
+      )}
 
       {lines.length > 0 && node.bodyCollapsed && (
         <button
@@ -384,10 +399,22 @@ const CodemapNodeCard = React.memo(function CodemapNodeCard({ data }: any) {
   )
 })
 
+const RouteContext = React.createContext<Rect[]>([])
+
 function CodemapEdge(props: SmoothStepEdgeProps) {
-  // Forward links use the gap between the cards. Backward links need clearance around the ports.
-  const forward = props.sourcePosition === Position.Right && props.targetPosition === Position.Left
-    && props.targetX > props.sourceX
+  const cards = React.useContext(RouteContext)
+  const { sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, id, label, labelStyle,
+    labelShowBg, labelBgStyle, labelBgPadding, labelBgBorderRadius, style, markerEnd, interactionWidth } = props
+  const vertical = targetPosition === Position.Top
+  const fromLine = vertical && sourcePosition === Position.Right
+  const route = edgeDetour({ x: sourceX + (fromLine ? 18 : 0), y: sourceY }, { x: targetX, y: targetY }, cards, vertical)
+  if (route) {
+    const midX = (route[2].x + route[3].x) / 2, midY = (route[2].y + route[3].y) / 2
+    if (fromLine) route.unshift({ x: sourceX, y: sourceY })
+    return <BaseEdge id={id} path={roundedRoute(route)} labelX={midX} labelY={midY}
+      {...{ label, labelStyle, labelShowBg, labelBgStyle, labelBgPadding, labelBgBorderRadius, style, markerEnd, interactionWidth }} />
+  }
+  const forward = !vertical && targetX > sourceX
   return <SmoothStepEdge {...props} pathOptions={{ ...props.pathOptions, offset: forward ? 0 : 20 }} />
 }
 
@@ -420,6 +447,19 @@ function DraftTextarea({ value, onChange, onBlur, ...props }: React.TextareaHTML
   return <textarea {...props} {...useDraftField(value, onChange, onBlur)} />
 }
 
+function SampleValue({ value, onChange, ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { value: string }) {
+  const field = useDraftField<HTMLTextAreaElement>(value, onChange)
+  return <div className="cm-sample">
+    <textarea {...props} {...field} className="cm-mono cm-param-val" rows={1} />
+    {value && <pre aria-hidden="true">{renderSkeletonTokens(value)}</pre>}
+  </div>
+}
+
+function ZoomValue({ reset }) {
+  const zoom = useStore(s => Math.round(s.transform[2] * 100))
+  return <button type="button" className="cm-zoom-value" title="恢复 100% 缩放" onClick={reset}>{zoom}%</button>
+}
+
 export function CodemapView({
   study,
   material,
@@ -444,6 +484,8 @@ export function CodemapView({
   const [aiPrompt, setAiPrompt] = useState('')
   const [nodePatchPrompt, setNodePatchPrompt] = useState('')
   const job = study.codemapJobs.get(material.id)
+  const undo = study.codemapUndo.get(material.id)
+  const [detail, setDetail] = useState('调用样例')
   const pendingJob = job?.status === 'pending' ? job : null
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -451,6 +493,24 @@ export function CodemapView({
   const flowRef = useRef<ReactFlowInstance | null>(null)
   const interacting = useRef(false)
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const visible = useMemo(() => visibleCodemapGraph(doc), [doc])
+  const [lastNode, setLastNode] = useState('')
+  const anchor = visible.nodes.find(n => n.id === (selectedNodeId || lastNode))?.id
+    || visible.nodes.find(n => n.role === 'entry')?.id || visible.nodes[0]?.id
+  const scope = useMemo(() => {
+    const ids = new Set<string>([anchor])
+    for (const edge of visible.edges) {
+      if (edge.source === anchor) ids.add(edge.target)
+      if (edge.target === anchor) ids.add(edge.source)
+    }
+    return ids
+  }, [anchor, visible.edges])
+  const focus = useGraphFocus(flowRef, anchor, scope, surfaceRef)
+  useEffect(() => { if (selectedNodeId) setLastNode(selectedNodeId) }, [selectedNodeId])
+  const frame = useCallback((duration = 180) => {
+    const canvas = surfaceRef.current?.querySelector<HTMLElement>('.cm-stage > .react-flow')
+    if (canvas && flowRef.current) frameCanvas(flowRef.current, anchor, canvas, duration)
+  }, [anchor])
   const parentTurn = useMemo(() => nearestTurn(study.nodes, material), [study.nodes, material])
 
   useEffect(() => {
@@ -477,6 +537,10 @@ export function CodemapView({
       if (event.key !== 'Escape') return
       const tag = (document.activeElement as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (focus.enabled) {
+        focus.toggle()
+        return
+      }
       if (selectedNodeId || selectedEdgeId) {
         setSelectedNodeId(null)
         setSelectedEdgeId(null)
@@ -490,7 +554,7 @@ export function CodemapView({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [selectedNodeId, selectedEdgeId, showAiBar, onBack])
+  }, [selectedNodeId, selectedEdgeId, showAiBar, onBack, focus.enabled])
 
   useEffect(() => {
     const surface = surfaceRef.current
@@ -513,7 +577,7 @@ export function CodemapView({
 
   const handleDrillStep = useCallback((nodeId: string, stepId: string, stepLabel: string) => {
     const prompt = buildCodemapDrilldownPrompt(doc, nodeId, stepId)
-    if (prompt) void runAiRequest(prompt, 'drilldown', `正在钻取 ${stepLabel}…`)
+    if (prompt) void runAiRequest(prompt, 'drilldown', `正在钻取 ${stepLabel}…`, nodeId)
   }, [doc, runAiRequest])
 
   const handleOpenFile = useCallback(async (file: string, line?: number) => {
@@ -533,14 +597,30 @@ export function CodemapView({
   const handleToggleCollapse = useCallback((id: string) => {
     const target = doc.nodes.find(n => n.id === id)
     if (!target) return
-    commitDoc(applyCodemapPatch(doc, { upsertNodes: [{ id, collapsed: !target.collapsed }] }), true)
-  }, [doc, commitDoc])
+    const next = applyCodemapPatch(doc, { upsertNodes: [{ id, collapsed: !target.collapsed }] })
+    commitDoc(target.collapsed ? restoreCodemapBranches(doc, next) : next, true)
+    if (!target.collapsed) {
+      const shown = visibleCodemapGraph(next)
+      if (selectedNodeId && !shown.nodes.some(n => n.id === selectedNodeId)) setSelectedNodeId(id)
+      if (selectedEdgeId && !shown.edges.some(e => e.id === selectedEdgeId)) setSelectedEdgeId(null)
+    }
+  }, [doc, commitDoc, selectedNodeId, selectedEdgeId])
 
   const handleToggleBodyCollapse = useCallback((id: string) => {
     const target = doc.nodes.find(n => n.id === id)
     if (!target) return
-    commitDoc(applyCodemapPatch(doc, { upsertNodes: [{ id, bodyCollapsed: !target.bodyCollapsed }] }), true)
-  }, [doc, commitDoc])
+    const next = applyCodemapPatch(doc, { upsertNodes: [{ id, bodyCollapsed: !target.bodyCollapsed }] })
+    if (target.bodyCollapsed && target.position) {
+      const base = Object.fromEntries(visible.nodes.filter(n => n.position).map(n => [n.id, {
+        ...n.position, width: codemapNodeWidth(n), height: estimateNodeHeight(n),
+      }]))
+      if (base[id]) {
+        const placed = adaptLayout(base, id, { ...base[id], height: estimateNodeHeight({ ...target, bodyCollapsed: false }) })
+        next.nodes = next.nodes.map(n => placed[n.id] ? { ...n, position: placed[n.id] } : n)
+      }
+    }
+    commitDoc(next, true)
+  }, [doc, commitDoc, visible.nodes])
 
   const handleAutoLayout = useCallback((nextDirection?: 'TB' | 'LR') => {
     const dir = nextDirection ?? doc.direction
@@ -556,9 +636,9 @@ export function CodemapView({
       return point && (point.x !== node.position?.x || point.y !== node.position?.y)
     })) commitDoc(next, true)
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      flowRef.current?.fitView({ padding: 0.16, maxZoom: 1, duration: 220 })
+      frame()
     }))
-  }, [doc, commitDoc])
+  }, [doc, commitDoc, frame])
 
   useEffect(() => {
     if (!job || job.status === 'pending') return
@@ -570,6 +650,7 @@ export function CodemapView({
     setNotice(job.label)
     if (job.kind === 'examples') return
     setShowAiBar(false)
+    setAiPrompt('')
     setNodePatchPrompt('')
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (!surfaceRef.current || interacting.current) return
@@ -577,7 +658,7 @@ export function CodemapView({
         handleAutoLayout()
         return
       }
-      flowRef.current?.fitView({ padding: 0.16, maxZoom: 1, duration: 220 })
+      frame()
     }))
   }, [study, material, draft.content, job, job?.status, handleAutoLayout])
 
@@ -586,6 +667,7 @@ export function CodemapView({
   }, [])
 
   const handleAddNode = useCallback(() => {
+    setDetail('函数定义')
     const id = 'fn_' + crypto.getRandomValues(new Uint32Array(2)).join('_')
     const parent = selectedNodeId ? doc.nodes.find(n => n.id === selectedNodeId) : null
     const isFirst = doc.nodes.length === 0
@@ -636,9 +718,9 @@ export function CodemapView({
     setSelectedNodeId(id)
   }, [doc, selectedNodeId, commitDoc])
 
-  const visible = useMemo(() => visibleCodemapGraph(doc), [doc])
   const chain = useMemo(() => relatedChain(visible, selectedNodeId), [visible, selectedNodeId])
-  const fallbackLayout = useMemo(() => layoutCodemap(visible, doc.direction), [visible, doc.direction])
+  const fallbackLayout = useMemo(() => visible.nodes.some(n => !n.position)
+    ? layoutCodemap(visible, doc.direction) : {}, [visible, doc.direction])
   const hasChildrenSet = useMemo(() => {
     const set = new Set<string>()
     for (const edge of doc.edges) set.add(edge.source)
@@ -767,7 +849,7 @@ export function CodemapView({
         : -1
       const validLine = !sourceNode?.bodyCollapsed && lineIdx >= 0
       const dimmed = (hasHover && !isHovered) || (!hasHover && selectedNodeId && !active)
-      const edgeLabel = edge.label || (validLine && sourceLines.length > 1 ? `L${lineIdx + 1}` : undefined)
+      const edgeLabel = edge.label || ((isHovered || isSelected) && validLine && sourceLines.length > 1 ? `L${lineIdx + 1}` : undefined)
       return {
         id: edge.id,
         source: edge.source,
@@ -776,7 +858,7 @@ export function CodemapView({
         targetHandle: 'in',
         type: 'codemap',
         label: edgeLabel,
-        pathOptions: { stepPosition: validLine ? 0.25 + 0.5 * (lineIdx + 1) / (sourceLines.length + 1) : 0.5 },
+        pathOptions: { borderRadius: 12, stepPosition: validLine ? 0.25 + 0.5 * (lineIdx + 1) / (sourceLines.length + 1) : 0.5 },
         markerEnd: {
           type: MarkerType.ArrowClosed,
           width: 11,
@@ -810,6 +892,41 @@ export function CodemapView({
 
   const selectedNode = useMemo(() => doc.nodes.find(n => n.id === selectedNodeId) || null, [doc.nodes, selectedNodeId])
   const selectedEdge = useMemo(() => doc.edges.find(e => e.id === selectedEdgeId) || null, [doc.edges, selectedEdgeId])
+  // The inspector takes space beside (or below) the graph. Keep the current
+  // function visible without resetting zoom on every edit, drag or scroll.
+  useEffect(() => {
+    const canvas = surfaceRef.current?.querySelector<HTMLElement>('.cm-stage > .react-flow')
+    if (!canvas || focus.enabled || (!selectedNodeId && !selectedEdgeId)) return
+    let frame = 0
+    let previousWidth = canvas.clientWidth
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const flow = flowRef.current
+        if (!flow || interacting.current || !canvas.clientWidth || !canvas.clientHeight) return
+        const widened = canvas.clientWidth > 520 && previousWidth <= 520
+        previousWidth = canvas.clientWidth
+        if (widened && flow.getNodes().length <= 3) {
+          void flow.fitView({ padding: 0.14, maxZoom: 1, duration: 120 })
+          return
+        }
+        const ids = selectedEdge ? [selectedEdge.source, selectedEdge.target] : [selectedNodeId]
+        const nodes = flow.getNodes().filter(n => ids.includes(n.id) && !n.hidden)
+        if (!nodes.length) return
+        const bounds = flow.getNodesBounds(nodes)
+        const { x, y, zoom } = flow.getViewport()
+        const left = bounds.x * zoom + x, top = bounds.y * zoom + y
+        if (left >= 12 && top >= 12 && left + bounds.width * zoom <= canvas.clientWidth - 12
+          && top + bounds.height * zoom <= canvas.clientHeight - 60) return
+        const nextZoom = Math.min(zoom, canvas.clientWidth / (bounds.width + 44),
+          Math.max(1, canvas.clientHeight - 64) / (bounds.height + 28))
+        void flow.setCenter(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2 + 22 / nextZoom,
+          { zoom: nextZoom, duration: 160 })
+      })
+    })
+    observer.observe(canvas)
+    return () => { observer.disconnect(); cancelAnimationFrame(frame) }
+  }, [selectedNodeId, selectedEdgeId, selectedEdge?.source, selectedEdge?.target, focus.enabled])
   const savedBody = nodeLines(selectedNode).map(line => line.code).join('\n')
   const [editedBody, setEditedBody] = useState<{ id: string; saved: string; text: string } | null>(null)
   const bodyDraft = editedBody && editedBody.id === selectedNodeId && editedBody.saved === savedBody
@@ -826,7 +943,11 @@ export function CodemapView({
     setSelectedEdgeId(id)
   }, [doc, commitDoc])
 
-  const { display, onNodesChange, begin, finish } = useAdaptiveNodes(rfNodes, (positions, size) => {
+  const arrangeNeighbours = useCallback(nodes => layoutCodemap({
+    nodes: nodes.map(n => n.data.node),
+    edges: visible.edges.filter(e => scope.has(e.source) && scope.has(e.target)),
+  }, doc.direction), [scope, visible.edges, doc.direction])
+  const { display, onNodesChange, begin, finish } = useCanvasNodes(rfNodes, focus, arrangeNeighbours, (positions, size) => {
     const next = doc.nodes.map(n => positions[n.id] ? {
       ...n, position: positions[n.id],
       ...(size?.id === n.id ? { width: size.width, height: n.bodyCollapsed ? n.height : size.height } : {}),
@@ -834,6 +955,11 @@ export function CodemapView({
     commitDoc({ ...doc, nodes: next }, true)
   }, interacting)
 
+  const obstacles = useMemo(() => display.map(node => ({
+    ...node.position,
+    width: node.width ?? node.style.width,
+    height: node.height ?? node.style.height,
+  })), [display])
   const resizeActions = useMemo(() => ({ begin, finish }), [begin, finish])
 
   const updateSelectedNode = (patch: Record<string, any>) => {
@@ -850,25 +976,52 @@ export function CodemapView({
   const nodeOutgoingCount = selectedNode ? doc.edges.filter(e => e.source === selectedNode.id).length : 0
 
   return (
-    <div className="cm-view" ref={surfaceRef}>
+    <div className={'cm-view' + (!doc.nodes.length ? ' is-empty' : '')} ref={surfaceRef}>
       <header className="cm-bar">
         <button type="button" className="cm-back" onClick={onBack} title="返回学习树 (Esc)">
           <ArrowLeft size={15} aria-hidden />
           <span>{treeTitle || '学习树'}</span>
         </button>
         <span className="cm-crumb-sep" aria-hidden>/</span>
-        <Workflow size={15} className="cm-crumb-icon" aria-hidden />
         <DraftInput
           className="cm-title-input"
           value={doc.title}
+          maxLength={120}
           aria-label="调用图标题"
           onChange={(e) => commitDoc({ ...doc, title: e.target.value })}
           onBlur={() => study.materialDrafts.commit(material)}
         />
-        <span className="cm-stats">
-          {doc.nodes.length} 函数 · {doc.edges.length} 调用
-        </span>
-        <div className="cm-bar-actions">
+        {!!doc.nodes.length && <span className="cm-stats">
+          {focus.enabled ? '聚焦中 · ' + scope.size + ' 个函数' : doc.nodes.length + ' 函数 · ' + doc.edges.length + ' 调用'}
+        </span>}
+        {!!doc.nodes.length && <div className="cm-bar-actions">
+          <CanvasSearch label="查找函数" items={() => doc.nodes.map(node => ({
+            id: node.id, title: node.symbol || node.title,
+            context: [!visibleNodeMap.has(node.id) && '已折叠', node.title !== node.symbol && node.title, node.owner, node.file].filter(Boolean).join(' · '),
+          }))} onSelect={id => {
+            const next = revealCodemapNode(doc, id)
+            if (next !== doc) commitDoc(next, true)
+            setSelectedEdgeId(null)
+            setSelectedNodeId(id)
+            setDetail('调用样例')
+            if (focus.enabled) return
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              const flow = flowRef.current
+              if (!flow) return
+              const rect = flow.getNodesBounds([{ id }])
+              void flow.setCenter(rect.x + rect.width / 2, rect.y + rect.height / 2, { zoom: 1, duration: 160 })
+            }))
+          }} />
+          {undo && undo.after === draft.content && !pendingJob && (
+            <button className="cm-bar-btn" title="撤销上次 AI 修改" aria-label="撤销上次 AI 修改" onClick={() => {
+              if (study.materialDrafts.read(material).content !== undo.after) return
+              study.codemapUndo.delete(material.id)
+              commitDoc(parseCodemap(undo.before, material.question), true)
+              setSelectedNodeId(null)
+              setSelectedEdgeId(null)
+              setNotice('已撤销上次 AI 修改')
+            }}><Undo2 size={15} /><span>撤销</span></button>
+          )}
           <button
             type="button"
             className="cm-bar-btn"
@@ -878,9 +1031,9 @@ export function CodemapView({
             {doc.direction === 'TB' ? <ArrowDownUp size={14} aria-hidden /> : <ArrowLeftRight size={14} aria-hidden />}
             <span>{doc.direction === 'TB' ? '纵向' : '横向'}</span>
           </button>
-          <button type="button" className="cm-bar-btn" onClick={() => handleAutoLayout()} title="重新自动排版">
+          <button type="button" className="cm-bar-btn" aria-label="自动布局" onClick={focus.enabled ? focus.reset : () => handleAutoLayout()} title="重新自动排版">
             <Network size={14} aria-hidden />
-            <span>排版</span>
+            <span>自动布局</span>
           </button>
           <button type="button" className="cm-bar-btn" onClick={handleAddNode} title="手动添加函数节点">
             <Plus size={14} aria-hidden />
@@ -889,16 +1042,18 @@ export function CodemapView({
           <button
             type="button"
             className={'cm-bar-btn cm-bar-primary ' + (showAiBar ? 'active' : '')}
+            aria-label={pendingJob ? '生成中' : 'AI 调整'}
+            title={pendingJob ? '生成中' : 'AI 调整'}
             onClick={() => setShowAiBar(v => !v)}
             disabled={!!pendingJob}
           >
-            {pendingJob ? <Loader2 size={14} className="cm-spin" aria-hidden /> : <GitBranch size={14} aria-hidden />}
-            <span>{pendingJob ? pendingJob.label : doc.nodes.length ? 'AI 调整' : 'AI 生成'}</span>
+            {pendingJob ? <Loader2 size={14} className="cm-spin" aria-hidden /> : <Sparkles size={14} aria-hidden />}
+            <span>{pendingJob ? '生成中' : 'AI 调整'}</span>
           </button>
-        </div>
+        </div>}
       </header>
 
-      {(showAiBar || (doc.nodes.length === 0 && !pendingJob)) && (
+      {(!doc.nodes.length || showAiBar) && !pendingJob && (
         <form
           className="cm-ai-bar"
           onSubmit={(e) => {
@@ -911,7 +1066,23 @@ export function CodemapView({
             }
           }}
         >
-          <input
+          {!doc.nodes.length && <div className="cm-welcome">
+            <div className="cm-welcome-flow" aria-hidden="true">
+              <span>ƒ</span><svg width="46" height="52" viewBox="0 0 46 52" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M0 26H16Q22 26 22 20V9Q22 3 28 3H46 M16 26Q22 26 22 32V43Q22 49 28 49H46" />
+              </svg><span>ƒ</span><span>ƒ</span>
+            </div>
+            <h3>想从哪个函数开始？</h3>
+            <p>输入函数名或问题，AI 会根据工作区源码绘制调用图。</p>
+          </div>}
+          <textarea rows={doc.nodes.length ? 1 : 3}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                e.currentTarget.form?.requestSubmit()
+              }
+            }}
+            aria-label={doc.nodes.length ? '调整要求' : '入口函数或问题'}
             autoFocus={showAiBar}
             value={aiPrompt}
             onChange={(e) => setAiPrompt(e.target.value)}
@@ -925,6 +1096,9 @@ export function CodemapView({
             <Send size={13} aria-hidden />
             <span>{doc.nodes.length === 0 ? '生成调用图' : '应用修改'}</span>
           </button>
+          {!doc.nodes.length && <button type="button" className="cm-empty-manual" onClick={handleAddNode}>
+            <Plus size={14} aria-hidden />手动添加函数
+          </button>}
           {doc.nodes.length > 0 && (
             <button type="button" className="cm-ai-close" aria-label="关闭" onClick={() => setShowAiBar(false)}>
               <X size={14} />
@@ -950,20 +1124,14 @@ export function CodemapView({
       )}
 
       <div className="cm-stage">
-        {doc.nodes.length === 0 && !pendingJob ? (
+        {doc.nodes.length === 0 ? pendingJob && (
           <div className="cm-empty">
-            <Layers size={28} strokeWidth={1.5} aria-hidden />
-            <h3>从入口函数或问题开始构建调用图</h3>
-            <p>
-              每个节点代表一个关键函数，内部展示提炼后的极简骨架代码（保留 if / for / while 控制流），
-              直接从对应调用行拉出连线指向下游函数，并附带具体运行时输入/输出样例值。
-            </p>
-            <button type="button" className="cm-empty-manual" onClick={handleAddNode}>
-              <Plus size={14} aria-hidden />
-              先手动创建第一个函数
-            </button>
+            <Loader2 className="cm-spin" size={26} aria-hidden />
+            <h3>正在梳理调用关系</h3>
+            <p>可以先返回学习树，生成完成后结果会写回这张图。</p>
           </div>
         ) : (
+          <RouteContext.Provider value={obstacles}>
           <ResizeContext.Provider value={resizeActions}>
             <ReactFlow
               proOptions={{ hideAttribution: true }}
@@ -971,15 +1139,16 @@ export function CodemapView({
               snapToGrid
               snapGrid={snapGrid}
               elevateEdgesOnSelect={false}
-              edges={rfEdges}
+              edges={focus.links(rfEdges)}
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
               connectionLineType={ConnectionLineType.SmoothStep}
               onInit={(instance) => {
                 flowRef.current = instance
-                requestAnimationFrame(() => instance.fitView({ padding: 0.16, maxZoom: 1 }))
+                requestAnimationFrame(() => frame(0))
               }}
               onNodeClick={(_, node) => {
+                if (selectedNodeId !== node.id) setDetail('调用样例')
                 setSelectedEdgeId(null)
                 setSelectedNodeId(node.id)
               }}
@@ -999,13 +1168,19 @@ export function CodemapView({
               onNodeDragStop={(_, node) => finish(node.id)}
               panOnDrag={[]}
               panActivationKeyCode={null}
-              minZoom={0.25}
+              minZoom={0.025}
               maxZoom={1.6}
               deleteKeyCode={null}
             >
               <CanvasBackground />
-              <Panel position="bottom-left" className="cm-hint-panel">
-                <span>点击函数编辑骨架代码与入参/返回值 · 悬停代码行可钻取或拖出连线 · 右键平移</span>
+              {visible.nodes.length >= 12 && !focus.enabled && <CanvasMiniMap label="调用图小地图" />}
+              <Panel position="bottom-center" className="cm-hint-panel">
+                <FocusButton focus={focus} label="聚焦函数" hint="只看当前函数和直接上下游，点击函数继续追踪" />
+                <i className="st-tool-divider" />
+                <button aria-label="缩小调用图" title="缩小" onClick={() => flowRef.current?.zoomOut()}><Minus size={15} /></button>
+                <ZoomValue reset={() => flowRef.current?.zoomTo(1, { duration: 120 })} />
+                <button aria-label="放大调用图" title="放大" onClick={() => flowRef.current?.zoomIn()}><Plus size={15} /></button>
+                <i className="st-tool-divider" />
                 <button
                   type="button"
                   aria-label="适配全图"
@@ -1017,6 +1192,7 @@ export function CodemapView({
               </Panel>
             </ReactFlow>
           </ResizeContext.Provider>
+          </RouteContext.Provider>
         )}
 
         {(selectedNode || selectedEdge) && (
@@ -1024,60 +1200,20 @@ export function CodemapView({
             {selectedNode ? (
               <>
                 <header className="cm-inspector-head">
-                  <SlidersHorizontal size={14} aria-hidden />
-                  <strong>{selectedNode.symbol || selectedNode.title}</strong>
+                  <span className="cm-function-icon" aria-hidden>ƒ</span>
+                  <strong title={selectedNode.symbol || selectedNode.title}>{selectedNode.symbol || selectedNode.title}</strong>
                   <button type="button" aria-label="关闭面板" onClick={() => setSelectedNodeId(null)}>
                     <X size={14} />
                   </button>
                 </header>
 
-                <div className="cm-inspector-ai">
-                  <button
-                    type="button"
-                    className="cm-drill-btn"
-                    disabled={!!pendingJob}
-                    onClick={() =>
-                      void runAiRequest(
-                        buildCodemapDrilldownPrompt(doc, selectedNode.id),
-                        'drilldown',
-                        `正在钻取 ${selectedNode.symbol || selectedNode.title}…`,
-                      )
-                    }
-                  >
-                    <CornerDownRight size={13} aria-hidden />
-                    <span>AI 钻取内部调用</span>
-                  </button>
-                  <form
-                    className="cm-node-patch-form"
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      if (!nodePatchPrompt.trim()) return
-                      void runAiRequest(
-                        buildCodemapPatchPrompt(doc, selectedNode.id, nodePatchPrompt.trim()),
-                        'patch',
-                        `正在定点修正 ${selectedNode.symbol || selectedNode.title}…`,
-                      )
-                    }}
-                  >
-                    <input
-                      value={nodePatchPrompt}
-                      onChange={(e) => setNodePatchPrompt(e.target.value)}
-                      placeholder="修改这个函数…"
-                    />
-                    <button type="submit" disabled={!nodePatchPrompt.trim() || !!pendingJob} aria-label="发送定点修改">
-                      <Send size={12} />
-                    </button>
-                  </form>
+                <div className="cm-detail-tabs" role="group" aria-label="函数详情">
+                  {['调用样例', '函数定义', '骨架代码'].map(tab => (
+                    <button key={tab} type="button" aria-pressed={tab === detail} onClick={() => setDetail(tab)}>{tab}</button>
+                  ))}
                 </div>
-
-                <div className="cm-inspector-fields">
-                  <section className="cm-detail-section">
-                    <div className="cm-section-head">
-                      <h3>调用样例</h3>
-                      <button type="button" disabled={!!pendingJob || !parentTurn || parentTurn.endSeq == null}
-                        onClick={() => void runAiRequest(buildCodemapExamplesPrompt(doc, selectedNode.id),
-                          'examples', '正在补全输入输出样例…', selectedNode.id)}>AI 补全样例</button>
-                    </div>
+                <div className="cm-inspector-fields" key={detail}>
+                  <section className="cm-detail-section" hidden={detail !== '调用样例'}>
                     <div className="cm-list-section">
                       <div className="cm-list-head">
                         <span>输入参数</span>
@@ -1103,8 +1239,7 @@ export function CodemapView({
                               updateSelectedNode({ params: next })
                             }}
                           />
-                          <DraftTextarea aria-label={param.name + ' 的样例值'} rows={1}
-                            className="cm-mono cm-param-val"
+                          <SampleValue aria-label={param.name + ' 的样例值'}
                             value={param.value}
                             placeholder="尚无具体样例值"
                             onChange={(e) => {
@@ -1126,25 +1261,24 @@ export function CodemapView({
                       ))}
                     </div>
 
-                    <label>
-                      <span>返回变量</span>
-                      <DraftTextarea rows={1} className="cm-mono" value={selectedNode.returnName || ''}
-                        placeholder="具名返回时填写" onChange={e => updateSelectedNode({ returnName: e.target.value })} />
-                    </label>
-                    <label>
-                      <span>返回值样例</span>
-                      <DraftTextarea rows={1}
-                        className="cm-mono"
-                        value={selectedNode.returns || ''}
-                        placeholder="尚无返回值样例"
-                        onChange={(e) => updateSelectedNode({ returns: e.target.value })}
-                      />
-                    </label>
+                    <div className="cm-list-section">
+                      <div className="cm-list-head"><span>返回值</span></div>
+                      <div className="cm-param-edit">
+                        <DraftTextarea aria-label="返回变量" rows={1} className="cm-mono cm-param-name" value={selectedNode.returnName || ''}
+                          placeholder="返回变量（可选）" onChange={e => updateSelectedNode({ returnName: e.target.value })} />
+                        <SampleValue aria-label="返回值样例" value={selectedNode.returns || ''}
+                          placeholder="尚无返回值样例" onChange={e => updateSelectedNode({ returns: e.target.value })} />
+                      </div>
+                    </div>
+                    <div className="cm-section-head">
+                      <button type="button" disabled={!!pendingJob || !parentTurn || parentTurn.endSeq == null}
+                        onClick={() => void runAiRequest(buildCodemapExamplesPrompt(doc, selectedNode.id),
+                          'examples', '正在补全输入输出样例…', selectedNode.id)}><Sparkles size={13} aria-hidden />AI 补全样例</button>
+                    </div>
                   </section>
-                  <section className="cm-detail-section">
-                    <h3>函数定义</h3>
+                  <section className="cm-detail-section" hidden={detail !== '函数定义'}>
                     <label><span>函数名</span>
-                      <DraftTextarea className="cm-mono" rows={1} value={selectedNode.symbol || ''}
+                      <DraftTextarea aria-label="函数名" className="cm-mono" rows={1} value={selectedNode.symbol || ''}
                         onChange={e => updateSelectedNode({ symbol: e.target.value })} />
                     </label>
                     <label><span>所属类 / 模块</span>
@@ -1154,6 +1288,7 @@ export function CodemapView({
                     <label>
                       <span>一句话职责</span>
                       <DraftTextarea rows={1}
+                        maxLength={100}
                         value={selectedNode.title}
                         onChange={(e) => updateSelectedNode({ title: e.target.value })}
                       />
@@ -1185,9 +1320,9 @@ export function CodemapView({
                     </div>
                   </section>
 
-                  <section className="cm-detail-section">
-                    <h3>骨架代码</h3>
+                  <section className="cm-detail-section" hidden={detail !== '骨架代码'}>
                     <textarea
+                      aria-label="骨架代码"
                       className="cm-mono cm-body-editor"
                       rows={Math.max(4, Math.min(12, bodyDraft.split('\n').length + 1))}
                       spellCheck={false}
@@ -1202,9 +1337,9 @@ export function CodemapView({
                       onBlur={() => study.materialDrafts.commit(material)}
                     />
 
-                    <label>
+                    <div className="cm-role-field">
                       <span>角色</span>
-                      <div className="cm-role-pills">
+                      <div className="cm-role-pills" role="group" aria-label="函数角色">
                         {(Object.keys(CODEMAP_ROLES) as Array<keyof typeof CODEMAP_ROLES>).map(role => (
                           <button
                             key={role}
@@ -1216,12 +1351,13 @@ export function CodemapView({
                           </button>
                         ))}
                       </div>
-                    </label>
+                    </div>
 
                     <label>
                       <span>备注</span>
                       <DraftTextarea
                         rows={2}
+                        maxLength={600}
                         value={selectedNode.note || ''}
                         placeholder="记录关键设计意图…"
                         onChange={(e) => updateSelectedNode({ note: e.target.value })}
@@ -1230,7 +1366,48 @@ export function CodemapView({
                   </section>
                 </div>
 
-                <footer className="cm-inspector-foot">
+                <div className="cm-inspector-ai">
+                  <button
+                    type="button"
+                    className="cm-drill-btn"
+                    disabled={!!pendingJob}
+                    onClick={() =>
+                      void runAiRequest(
+                        buildCodemapDrilldownPrompt(doc, selectedNode.id),
+                        'drilldown',
+                        `正在钻取 ${selectedNode.symbol || selectedNode.title}…`,
+                        selectedNode.id,
+                      )
+                    }
+                  >
+                    <CornerDownRight size={13} aria-hidden />
+                    <span>AI 钻取内部调用</span>
+                  </button>
+                  <form
+                    className="cm-node-patch-form"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      if (!nodePatchPrompt.trim()) return
+                      void runAiRequest(
+                        buildCodemapPatchPrompt(doc, selectedNode.id, nodePatchPrompt.trim()),
+                        'patch',
+                        `正在定点修正 ${selectedNode.symbol || selectedNode.title}…`,
+                        selectedNode.id,
+                      )
+                    }}
+                  >
+                    <input
+                      value={nodePatchPrompt}
+                      onChange={(e) => setNodePatchPrompt(e.target.value)}
+                      placeholder="修改这个函数…"
+                    />
+                    <button type="submit" disabled={!nodePatchPrompt.trim() || !!pendingJob} aria-label="发送定点修改">
+                      <Send size={12} />
+                    </button>
+                  </form>
+                </div>
+
+                <footer className="cm-inspector-foot" hidden={detail !== '函数定义'}>
                   {nodeIncomingCount > 0 && nodeOutgoingCount > 0 && (
                     <button
                       type="button"

@@ -4,13 +4,13 @@ import { nodeMarks } from '../nodeMarks.js'
 
 const nodeColor = node => nodeMarks[node.data.turn?.mark]?.color || (node.selected ? 'var(--st-path)' : 'var(--st-edge)')
 
-export const CanvasMiniMap = React.memo(function CanvasMiniMap() {
+export const CanvasMiniMap = React.memo(function CanvasMiniMap({ label = '学习树小地图' }) {
   const flow = useReactFlow()
   return <MiniMap
     className="st-minimap"
     position="bottom-right"
     style={{ width: 156, height: 104 }}
-    ariaLabel="学习树小地图"
+    ariaLabel={label}
     bgColor="var(--st-pane)"
     maskColor="color-mix(in srgb, var(--st-bg) 76%, transparent)"
     maskStrokeColor="color-mix(in srgb, var(--st-ink) 28%, transparent)"

@@ -10,6 +10,7 @@ import { installNativeInteractions } from './NativeInteraction'
 import { installNativeWorkspace } from './NativeWorkspace'
 import '@xyflow/react/dist/style.css'
 import './study.css'
+import './workbench.css'
 
 declare const STUDY_CSS: string
 export const inject = [
@@ -69,7 +70,6 @@ function StudyBrandName() {
   return (
     <span className="st-brand-name">
       <span className="st-brand-title">Study Tree</span>
-      <span className="st-brand-badge">CODEMAP</span>
     </span>
   )
 }

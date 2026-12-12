@@ -9,6 +9,7 @@ import {
   serializeCodemap,
   applyCodemapPatch,
   applyCodemapReply,
+  buildCodemapGeneratePrompt,
   removeCodemapNode,
   extractCodemapFromMarkdown,
   visibleCodemapGraph,
@@ -208,7 +209,7 @@ test('局部 AI 请求拒绝整图回复，生成请求拒绝空图和错误格�
   assert.throws(() => applyCodemapReply(sample, block('codemap', sample), 'patch'), /补丁/)
   assert.throws(() => applyCodemapReply(emptyCodemap(), block('codemap', {}), 'generate'), /节点/)
   assert.throws(() => applyCodemapReply(sample, block('codemap', sample), 'generate'), /已有/)
-  const changed = applyCodemapReply(sample, block('codemap-patch', { upsertNodes: [{ id: 'fnA', note: 'done' }] }), 'drilldown')
+  const changed = applyCodemapReply(sample, block('codemap-patch', { upsertNodes: [{ id: 'fnA', note: 'done' }] }), 'patch')
   assert.equal(changed.nodes[0].note, 'done')
   assert.ok(changed.nodes.every(n => n.position))
 })
@@ -254,7 +255,7 @@ test('AI 钻取在已拖动的调用方旁放置新函数，避开已有卡片',
     { id: 'sibling', position: { x: 1000 + CODEMAP_NODE_WIDTH + 96, y: 800 } },
   ] }
   const data = { upsertNodes: [{ id: 'new' }], upsertEdges: [{ source: 'caller', target: 'new' }] }
-  const next = applyCodemapReply(base, JSON.stringify(data), 'drilldown')
+  const next = applyCodemapReply(base, JSON.stringify(data), 'drilldown', 'caller')
   const [caller, sibling, child] = next.nodes
   assert.deepEqual(caller.position, base.nodes[0].position)
   assert.deepEqual(sibling.position, base.nodes[1].position)
@@ -302,4 +303,123 @@ test('手调宽度保存后，横排、纵排和新增函数都保留卡间距',
   const placed = { ...doc, direction: 'LR', nodes: doc.nodes.map(n => ({ ...n, position: lr[n.id] })) }
   const child = newCodemapNodePosition(placed, { id: 'child' }, 'fnB')
   assert.equal(child.x, lr.fnB.x + 560 + 96)
+})
+
+test('生成提示本身是一张完整的图，断边、错行、重复 ID 都会拒绝', () => {
+  const prompt = buildCodemapGeneratePrompt('web')
+  const generated = applyCodemapReply(emptyCodemap(), prompt, 'generate')
+  assert.equal(generated.nodes.length, 3)
+  assert.equal(generated.edges.length, 2)
+  for (const edge of [{ source: 'fnA', target: 'missing' }, { source: 'fnA', target: 'fnB', sourceLine: 's99' }]) {
+    assert.throws(() => applyCodemapReply(emptyCodemap(), JSON.stringify({ ...sample, edges: [edge] }), 'generate'), /连线/)
+  }
+  const duplicate = { ...sample, nodes: [...sample.nodes, sample.nodes[0]] }
+  assert.throws(() => applyCodemapReply(emptyCodemap(), JSON.stringify(duplicate), 'generate'), /重复/)
+})
+
+test('函数钻取仅接受从指定函数可达的新增节点，拒绝覆盖、改图及孤立分支', () => {
+  const append = { upsertNodes: [{ id: 'child' }], upsertEdges: [{ source: 'fnA', target: 'child' }] }
+  const apply = patch => applyCodemapReply(sample, JSON.stringify({ ...append, ...patch }), 'drilldown', 'fnA')
+  assert.throws(() => apply({ upsertNodes: [...append.upsertNodes, { id: 'fnB', note: 'changed' }] }), /钻取/)
+  assert.throws(() => apply({ removeNodeIds: ['fnC'] }), /钻取/)
+  assert.throws(() => apply({ upsertEdges: [{ source: 'fnC', target: 'child' }] }), /钻取/)
+  assert.throws(() => apply({ upsertNodes: [...append.upsertNodes, { id: 'orphan' }] }), /未连接/)
+  assert.throws(() => apply({ upsertEdges: [{ id: 'e1', source: 'fnA', target: 'child' }] }), /钻取/)
+  assert.equal(apply({}).nodes.length, 4)
+})
+
+test('AI 样例不能覆盖等待期间手改的样例，调整位置和尺寸不影响写回', () => {
+  const base = parseCodemap(serializeCodemap(sample))
+  const reply = JSON.stringify({ upsertNodes: [{ id: 'fnA', returns: 'AI' }] })
+  const update = changes => applyCodemapReply(applyCodemapPatch(base, { upsertNodes: [
+    { id: 'fnA', ...changes },
+  ] }), reply, 'examples', 'fnA', base)
+  assert.throws(() => update({ returns: '手动' }), /已更改/)
+  const moved = update({ position: { x: 810, y: 11 }, width: 630 }).nodes[0]
+  assert.equal(moved.width, 630)
+  assert.equal(moved.position.x, 810)
+  assert.equal(moved.returns, 'AI')
+})
+
+test('导出包含骨架代码、调用行、备注与安全的代码围栏', () => {
+  const graph = applyCodemapPatch(sample, { upsertNodes: [
+    { id: 'fnA', note: '确认配置顺序', body: [{ id: 's1', code: 'composePatches("```")' }] },
+  ] })
+  const md = codemapToMarkdown(graph)
+  assert.ok(md.includes('````\ncomposePatches("```")\n````'))
+  assert.match(md, /L1 → composePatches/)
+  assert.match(md, /确认配置顺序/)
+})
+
+test('粘贴多行时，调用行同时移动且改了参数仍保留连线，重复函数名不猜测', () => {
+  const prev = [{ id: 'call', code: 'return startHost(profile)' }]
+  const body = syncBodyFromText(prev, 'const cfg = loadConfig()\nconst ctx = init(cfg)\nreturn startHost(ctx)')
+  assert.equal(body[2].id, 'call')
+  assert.notEqual(body[0].id, 'call')
+  const repeated = syncBodyFromText(prev, 'startHost(ctx)\nstartHost(cfg)')
+  assert.equal(repeated[0].id, 'call')
+  assert.notEqual(repeated[1].id, 'call')
+})
+
+test('全图调整拒绝清空原图及错误类型，单函数调整不能更改其他函数', () => {
+  const remove = JSON.stringify({ removeNodeIds: sample.nodes.map(n => n.id) })
+  assert.throws(() => applyCodemapReply(sample, remove, 'patch'), /清空/)
+  const patch = JSON.stringify({ upsertNodes: [{ id: 'fnB', title: 'changed' }] })
+  assert.throws(() => applyCodemapReply(sample, patch, 'patch', 'fnA'), /其他节点/)
+  assert.throws(() => applyCodemapReply(sample, '{"upsertNodes":[],"removeEdgeIds":3}', 'patch'), /字段格式/)
+})
+
+test('自动布局把独立调用链对齐到自己的上游，宽高不同也保留间距', () => {
+  const graph = {
+    nodes: ['a', 'b', 'c', 'd', 'e'].map((id, i) => ({ id, width: 270 + i * 32, height: 180 + i * 46 })),
+    edges: [{ source: 'a', target: 'c' }, { source: 'b', target: 'd' }, { source: 'd', target: 'e' }],
+  }
+  for (const dir of ['LR', 'TB']) {
+    const p = layoutCodemap(graph, dir)
+    assert.deepEqual(layoutCodemap(graph, dir), p)
+    const cross = dir === 'LR' ? 'y' : 'x'
+    const extent = dir === 'LR' ? 'height' : 'width'
+    assert.equal(p.d[cross] + graph.nodes[3][extent] / 2, p.e[cross] + graph.nodes[4][extent] / 2)
+    for (const [i, a] of graph.nodes.entries()) for (const b of graph.nodes.slice(i + 1)) {
+      assert.ok(p[a.id].x + a.width + 48 <= p[b.id].x || p[b.id].x + b.width + 48 <= p[a.id].x ||
+        p[a.id].y + a.height + 48 <= p[b.id].y || p[b.id].y + b.height + 48 <= p[a.id].y)
+    }
+  }
+})
+
+test('跨层连线绕开中间卡片，相邻卡片保留短圆角折线，回边从外侧返回', async () => {
+  const { edgeDetour, roundedRoute } = await import('../src/client/edgeRoute.ts')
+  const cards = [0, 370, 740].map(x => ({ x, y: 0, width: 276, height: 224 }))
+  const start = { x: 276, y: 112 }
+  assert.equal(edgeDetour(start, { x: 370, y: 28 }, cards), null)
+  const path = edgeDetour(start, { x: 740, y: 28 }, cards)
+  assert.ok(path[2].y < 0)
+  assert.equal(path[2].y, path[3].y)
+  assert.match(roundedRoute(path), / Q/)
+  const back = edgeDetour({ x: 1016, y: 208 }, { x: 0, y: 112 }, cards)
+  assert.ok(back[2].y > 224)
+  const vertical = edgeDetour({ x: 120, y: 224 }, { x: 130, y: 700 },
+    [{ x: 0, y: 310, width: 276, height: 224 }], true)
+  assert.ok(vertical[2].x < 0)
+})
+
+test('搜索折叠函数只打开需要的路径，恢复的卡片避开原位上的其他函数', async () => {
+  const { revealCodemapNode } = await import('../src/codemap.js')
+  const doc = {
+    direction: 'LR',
+    nodes: [
+      { id: 'a', collapsed: true, position: { x: 0, y: 0 } },
+      { id: 'b', collapsed: true, position: { x: 372, y: 0 } },
+      { id: 'c', position: { x: 744, y: 0 } },
+      { id: 'other', collapsed: true, position: { x: 372, y: 0 } },
+    ],
+    edges: [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }, { source: 'c', target: 'b' }],
+  }
+  const next = revealCodemapNode(doc, 'c')
+  assert.equal(next.nodes[0].collapsed, false)
+  assert.equal(next.nodes[1].collapsed, false)
+  assert.ok(next.nodes[1].position.y >= 224 + 48)
+  assert.deepEqual(next.nodes[3], doc.nodes[3])
+  assert.equal(doc.nodes[1].position.y, 0)
+  assert.equal(revealCodemapNode(next, 'c'), next)
 })

@@ -118,6 +118,7 @@ http
       }
       const examples = all.includes('只补全节点 a 的输入输出样例')
       if (all.includes('QA_CODEMAP') && (examples || all.includes('函数骨架代码与调用关系图'))) {
+        if (!examples && all.includes('QA_CODEMAP_RELOAD')) await sleep(2000)
         await chunks(['```json', JSON.stringify(examples ? {
           upsertNodes: [{ id: 'a', params: [{ name: 'profile', value: { mode: 'web' } }], returnName: 'host', returns: { port: 3080 } }],
         } : {

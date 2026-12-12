@@ -14,6 +14,7 @@ const fs = require('node:fs'),
     if (m.type() === 'error') errors.push(m.text())
   })
   try {
+    await require('./full-cards.cjs')(p)
     await p.goto(
       fs
         .readFileSync(

@@ -18,6 +18,7 @@ const { chromium } = require('playwright-core')
       process.env.DSH_QA_LOG || process.env.TEMP + '/study-tree-native-qa.log',
       'utf8',
     )
+    await require('./full-cards.cjs')(page)
     await page.goto(log.match(/http:\/\/\S+/)[0])
     await page.waitForTimeout(600)
     await page.keyboard.press('Escape')

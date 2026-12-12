@@ -15,30 +15,54 @@ export function sizeOf(id: string, sizes: Sizes) {
 }
 
 function arrangeDown(order: Node[], children: Map<string | null, Node[]>, sizes: Sizes): Positions {
-  const widths = new Map<string, number>()
+  // Store occupied intervals deepest first. A chain reuses its child's contour
+  // with a lazy offset, so a long conversation does not need a quadratic table.
+  type Contour = { rows: { left: number; right: number }[]; offset: number }
+  const contours = new Map<string, Contour>()
+  const centers = new Map<string, number>()
   for (let i = order.length - 1; i >= 0; i--) {
-    const n = order[i]
-    const row = children.get(n.id) || []
-    const span = row.reduce((sum, child) => sum + widths.get(child.id)! + COLUMN_GAP, -COLUMN_GAP)
-    widths.set(n.id, Math.max(sizeOf(n.id, sizes).width, span))
+    const n = order[i], row = children.get(n.id) || []
+    let merged: Contour = { rows: [], offset: 0 }
+    let last = 0
+    for (const child of row) {
+      const next = contours.get(child.id)!
+      const shared = Math.min(merged.rows.length, next.rows.length)
+      let shift = 0
+      for (let d = 1; d <= shared; d++) {
+        shift = Math.max(shift, merged.rows.at(-d)!.right + merged.offset + COLUMN_GAP
+          - next.rows.at(-d)!.left - next.offset)
+      }
+      centers.set(child.id, shift)
+      last = shift
+      next.offset += shift
+      const longest = merged.rows.length >= next.rows.length ? merged : next
+      for (let d = 1; d <= shared; d++) {
+        longest.rows[longest.rows.length - d] = {
+          left: merged.rows.at(-d)!.left + merged.offset - longest.offset,
+          right: next.rows.at(-d)!.right + next.offset - longest.offset,
+        }
+      }
+      merged = longest
+      contours.delete(child.id)
+    }
+    // Centre the parent over the outermost child centres, not over empty space.
+    merged.offset -= last / 2
+    for (const child of row) centers.set(child.id, centers.get(child.id)! - last / 2)
+    const half = sizeOf(n.id, sizes).width / 2
+    merged.rows.push({ left: -half - merged.offset, right: half - merged.offset })
+    contours.set(n.id, merged)
   }
-  const positions: Positions = {}
-  // Process one level at a time. Centre each sibling row under its parent
-  // and start the next level below the tallest card of this one.
+  const positions: Positions = { [order[0].id]: { x: 0, y: 0 } }
   let first = 0, end = 1, y = 0
-  positions[order[0].id] = { x: 0, y }
   while (first < order.length) {
     let height = 0, nextEnd = end
     for (let i = first; i < end; i++) {
       const n = order[i], size = sizeOf(n.id, sizes)
       const row = children.get(n.id) || []
-      const span = row.reduce((sum, child) => sum + widths.get(child.id)! + COLUMN_GAP, -COLUMN_GAP)
-      let left = positions[n.id].x + (size.width - span) / 2
       positions[n.id].y = y
       for (const child of row) {
-        const width = widths.get(child.id)!
-        positions[child.id] = { x: left + (width - sizeOf(child.id, sizes).width) / 2, y: 0 }
-        left += width + COLUMN_GAP
+        const x = positions[n.id].x + centers.get(child.id)! + (size.width - sizeOf(child.id, sizes).width) / 2
+        positions[child.id] = { x, y: 0 }
       }
       nextEnd += row.length
       height = Math.max(height, size.height)
@@ -66,33 +90,47 @@ export function arrange(nodes: Node[], sizes: Sizes = {}): Positions {
   if (!order.length) return {}
   if (children.get(null)?.length === 1 && !nodes.some(n => n.parentId && isQuoteBranch(n)))
     return arrangeDown(order, children, sizes)
-  const bounds = new Map<string, { width: number; height: number }>()
+  // Mixed trees keep a clear lane on the right for references. Grow the
+  // follow-up row to the left when necessary instead of pushing it below
+  // the deepest reference. Bounds are relative to the actual parent card.
+  const bounds = new Map<string, { left: number; right: number; height: number }>()
   const offsets: Positions = {}
   for (let i = order.length - 1; i >= 0; i--) {
     const node = order[i], size = sizeOf(node.id, sizes)
     const list = children.get(node.id) || []
-    let rightHeight = 0, width = size.width
-    for (const child of list.filter(isQuoteBranch)) {
+    const down = list.filter(child => !isQuoteBranch(child))
+    const quotes = list.filter(isQuoteBranch)
+    let right = size.width, rightHeight = 0, height = size.height
+    for (const child of quotes) {
       const box = bounds.get(child.id)!
-      offsets[child.id] = { x: size.width + COLUMN_GAP, y: rightHeight }
+      const x = size.width + COLUMN_GAP - box.left
+      offsets[child.id] = { x, y: rightHeight }
       rightHeight += box.height + ROW_GAP
-      width = Math.max(width, size.width + COLUMN_GAP + box.width)
+      right = Math.max(right, x + box.right)
     }
-    const topHeight = Math.max(size.height, rightHeight - ROW_GAP)
-    let bottomWidth = 0, height = topHeight
-    for (const child of list.filter(n => !isQuoteBranch(n))) {
+    height = Math.max(height, rightHeight - ROW_GAP)
+    let width = 0
+    for (const child of down) {
       const box = bounds.get(child.id)!
-      // A narrow continuation fits below its parent, alongside long quote branches.
-      const childY = bottomWidth + box.width <= size.width ? size.height : topHeight
-      offsets[child.id] = { x: bottomWidth, y: childY + ROW_GAP }
-      bottomWidth += box.width + COLUMN_GAP
-      height = Math.max(height, childY + ROW_GAP + box.height)
+      offsets[child.id] = { x: width - box.left, y: size.height + ROW_GAP }
+      width += box.right - box.left + COLUMN_GAP
+      height = Math.max(height, size.height + ROW_GAP + box.height)
     }
-    bounds.set(node.id, { width: Math.max(width, bottomWidth - COLUMN_GAP), height })
+    width = Math.max(0, width - COLUMN_GAP)
+    const start = Math.min((size.width - width) / 2, quotes.length ? size.width - width : Infinity)
+    for (const child of down) offsets[child.id].x += start
+    bounds.set(node.id, { left: Math.min(0, start), right: Math.max(right, start + width), height })
+  }
+  let boundary = 0
+  for (const node of children.get(null) || []) {
+    const box = bounds.get(node.id)!
+    const x = node === order[0] ? 0 : boundary - box.left
+    offsets[node.id] = { x, y: 0 }
+    boundary = x + box.right + COLUMN_GAP
   }
   for (const n of order) {
-    const origin = offsets[n.parentId] || { x: 0, y: 0 }
-    const offset = offsets[n.id] || { x: 0, y: 0 }
+    if (!n.parentId) continue
+    const origin = offsets[n.parentId], offset = offsets[n.id]
     offsets[n.id] = { x: origin.x + offset.x, y: origin.y + offset.y }
   }
   return offsets

@@ -342,8 +342,8 @@ test('生成与钻取走宿主专用回合，返回画布后结果写回资料�
   study.merge(parent)
   study.merge(map)
   for (const [i, kind] of ['generate', 'drilldown'].entries()) {
-    const run = study.requestCodemap(map, parent, 'prompt', kind, '生成中')
-    await study.requestCodemap(map, parent, 'prompt', kind, '生成中')
+    const run = study.requestCodemap(map, parent, 'prompt', kind, '生成中', i ? 'a' : undefined)
+    await study.requestCodemap(map, parent, 'prompt', kind, '生成中', i ? 'a' : undefined)
     await tick()
     assert.equal(queued.length, i + 1)
     const message = queued[i]
@@ -403,4 +403,74 @@ test('旧宿主拒绝调用图类型时提示应用新版插件，其他保存�
   issues[0].path = ['mark']
   await assert.rejects(study.saveMaterial({ kind: 'codemap' }), { message: JSON.stringify(issues) })
   study.dispose()
+})
+
+test('导出路径使用分支引用时的笔记和资料，整树使用最新版', async () => {
+  const entries = []
+  const root = { treeId: 'a', id: 'a', sessionId: 's', parentId: null, question: 'A', revision: 0, logged: true,
+    note: { id: 'a', revision: 2, content: '新笔记' }, ...addAnswer(entries, 1, 'root', 'A') }
+  const code = { treeId: 'a', id: 'code', parentId: 'a', sessionId: 's', kind: 'code', revision: 2,
+    content: 'port=9090', anchor: { noteRevision: 1 } }
+  const child = { ...root, id: 'child', parentId: 'code', note: undefined, material: { id: 'code', revision: 1 },
+    ...addAnswer(entries, 2, 'child', 'port=3080') }
+  const { study } = exportStudy([root, code, child], () => ({
+    eventSource: { getSnapshot: () => ({ entries }) }, session: { async loadThrough() {} },
+  }))
+  const list = study.call
+  study.call = async (method, args) => {
+    if (method === 'list') return list(method)
+    assert.equal(args.request.revision, 1)
+    if (method === 'readNote') return { content: '旧笔记' }
+    assert.equal(method, 'readMaterial')
+    return { ...code, content: 'port=3080', revision: 1 }
+  }
+  const path = await study.readExport('path', 'child', 'both')
+  assert.equal(path[0].note, '旧笔记')
+  assert.equal(path[1].node.content, 'port=3080')
+  const tree = await study.readExport('tree', 'child', 'both')
+  assert.equal(tree[0].note, '新笔记')
+  assert.equal(tree[1].node.content, 'port=9090')
+})
+
+test('刷新后回放同一调用图请求，任务完成只写一次且不重复提交', async t => {
+  const storage = new Map()
+  globalThis.sessionStorage = { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) }
+  t.after(() => { delete globalThis.sessionStorage })
+  const entries = []
+  const root = { id: 'root', sessionId: 's', treeId: 'root', revision: 0, logged: true,
+    ...addAnswer(entries, 1, 'q', 'answer') }
+  const node = { ...root, id: 'map', parentId: 'root', kind: 'codemap', content: '{}', revision: 1, logged: false }
+  const fromSeq = entries.length
+  let requests = 0, writes = 0
+  const open = () => {
+    const { study } = exportStudy([root, node], () => ({
+      eventSource: { subscribe: () => () => {}, getSnapshot: () => ({ entries }) },
+      session: { async loadThrough(seq) { assert.equal(seq, fromSeq) } },
+    }))
+    study.call = async (method, args) => {
+      if (method === 'list') return [root, node]
+      if (method === 'readMaterial') return node
+      if (method === 'startCodemap') { requests++; return { requestId: 'resume', fromSeq } }
+      if (method === 'saveMaterial') { writes++; return { ...args.request, revision: 2 } }
+      assert.fail(method)
+    }
+    return study
+  }
+  const first = open()
+  await first.refresh()
+  const pending = first.requestCodemap(node, root, 'generate', 'generate', '生成中')
+  await tick()
+  first.dispose()
+  await pending
+  assert.equal(storage.size, 1)
+  addAnswer(entries, 2, 'resume', '{"nodes":[{"id":"done"}]}')
+  const second = open()
+  await second.refresh()
+  await tick()
+  assert.equal(second.codemapJobs.get('map').status, 'done')
+  assert.equal(JSON.parse(second.nodes[1].content).nodes[0].id, 'done')
+  assert.equal(requests, 1)
+  assert.equal(writes, 1)
+  assert.equal(storage.size, 0)
+  second.dispose()
 })

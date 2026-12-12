@@ -217,7 +217,7 @@ class StudyTreeRemote extends TypertRemoteService {
     if (!session?.isTree) throw new Error('学习树会话尚未就绪')
     const log = liveLog(session), turn = log.nodes.get(next.id)
     if (!turn || turn.kind || turn.endSeq == null || log.hiddenIds().has(next.id)) throw new Error('这张回答卡片暂时无法编辑笔记')
-    if ((log.notes.get(next.id)?.size ?? 0) !== next.revision) throw new Error('笔记已在另一窗口更新，请先复制本地修改再重新打开')
+    if ((log.notes.get(next.id)?.size ?? 0) !== next.revision) throw new Error('笔记已在另一窗口更新，请对比版本后选择要保留的内容')
     const saved = { ...next, revision: next.revision + 1 }
     this.ctx.sessions.recordStudyTree(session, NOTE_RECORD, saved)
     await this.ctx.sessions.flush(session)
@@ -246,7 +246,7 @@ class StudyTreeRemote extends TypertRemoteService {
     const hidden = log.hiddenIds()
     if (hidden.has(next.id) || hidden.has(next.parentId)) throw new Error('此资料所属分支已删除')
     if (!parent || !log.nearestTurn(parent)) throw new Error('资料的父节点不可用')
-    if ((previous?.revision ?? 0) !== next.revision) throw new Error('资料已在其他窗口更新，请重新打开编辑')
+    if ((previous?.revision ?? 0) !== next.revision) throw new Error('资料已在其他窗口更新，请对比版本后选择要保留的内容')
     if (previous && (previous.kind !== next.kind || previous.parentId !== next.parentId))
       throw new Error('资料卡片的类型或来源发生变化')
     const saved = {

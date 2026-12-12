@@ -6,7 +6,7 @@ import { markdownCardTitle } from '../material.js'
 import { applyCodemapReply, extractCodemapFromMarkdown, parseCodemap, serializeCodemap } from '../codemap.js'
 import { NativeTurns, NativeInteractions } from './nativeState'
 import { bindBranchInput, sendBranchPrompt } from './branchPrompt'
-import { exportNodes, loadExportAnswers, type ExportCard } from './exportContent'
+import { exportNodes, loadExportAnswers, loadHistoryThrough, type ExportCard } from './exportContent'
 import type { ExportMode, ExportScope } from './exportMarkdown'
 export interface CardNote { id: string; sessionId: string; revision: number; content: string }
 export type CodemapRequestKind = 'generate' | 'patch' | 'drilldown' | 'examples'
@@ -15,6 +15,14 @@ type CodemapRequest = {
   label: string
   status: 'pending' | 'done' | 'error'
 }
+type CodemapReceipt = {
+  requestId: string
+  fromSeq: number
+  revision: number
+  kind: CodemapRequestKind
+  targetId?: string
+}
+const receiptKey = (node: Material) => 'dsh-study-tree:job:' + node.sessionId + ':' + node.id
 
 // A generation owns its session subscription even when the user leaves the canvas.
 function waitForCodemapAnswer(source, receipt: { requestId: string; fromSeq: number }, signal: AbortSignal): Promise<string> {
@@ -53,13 +61,16 @@ function waitForCodemapAnswer(source, receipt: { requestId: string; fromSeq: num
 
 export class Study {
   codemapJobs = new Map<string, CodemapRequest>()
+  codemapUndo = new Map<string, { before: string; after: string }>()
   private codemapLifetime = new AbortController()
 
   // Older clients submitted generation as a follow-up. Reuse an unambiguous completed
   // reply on retry so the user can recover the empty map without another model call.
   private async previousCodemapAnswer(material: Material, parent: Turn, prompt: string) {
+    const signature = (text: string) => text.split('\n\n要求：')[0]
     const matches = this.nodes.filter((n): n is Turn => !n.kind && n.status === 'complete' &&
-      n.parentId === parent.id && n.question === prompt && n.created >= material.created)
+      n.parentId === parent.id && (n.question === prompt || (prompt.includes('（Codemap）') &&
+        n.question.includes('```codemap') && signature(n.question) === signature(prompt))) && n.created >= material.created)
     if (matches.length !== 1) return
     const turn = matches[0]
     const card = { node: turn, original: this.answers.get(turn.id) ?? '' }
@@ -70,31 +81,67 @@ export class Study {
     if (reply?.kind === 'full' && Array.isArray(reply.data.nodes) && reply.data.nodes.some(n => typeof n?.id === 'string' && n.id.trim())) return card.original
   }
 
-  async requestCodemap(material: Material, parent: Turn, prompt: string, kind: CodemapRequestKind, label: string, targetId?: string) {
+  private resumeCodemaps() {
+    for (const node of this.nodes) {
+      if (node.kind !== 'codemap' || this.codemapJobs.has(node.id)) continue
+      try {
+        const receipt: CodemapReceipt = JSON.parse(sessionStorage.getItem(receiptKey(node)) || 'null')
+        if (!receipt?.requestId || !Number.isInteger(receipt.fromSeq) || !Number.isInteger(receipt.revision)) continue
+        const parent = nearestTurn(this.nodes, node)
+        if (parent) void this.requestCodemap(node, parent, '', receipt.kind, '正在恢复生成进度…', receipt.targetId, receipt)
+      } catch { /* Session storage is optional. */ }
+    }
+  }
+
+  async requestCodemap(material: Material, parent: Turn, prompt: string, kind: CodemapRequestKind, label: string, targetId?: string, resume?: CodemapReceipt) {
     if (this.codemapJobs.get(material.id)?.status === 'pending') return
     const job: CodemapRequest = { kind, label, status: 'pending' }
     this.codemapJobs.set(material.id, job)
     this.emit()
+    let terminal = false
     try {
       if (parent.sessionId !== material.sessionId || parent.endSeq == null) throw new Error('调用图的来源问答不可用')
-      const previous = kind === 'generate' ? await this.previousCodemapAnswer(material, parent, prompt) : undefined
+      const latest = () => this.nodes.find((n): n is Material => n.id === material.id && n.kind === 'codemap')
+      const initial = latest() ?? material
+      const original = this.materialDrafts.read(initial).content
+      const base = resume
+        ? await this.readMaterial(material.sessionId, { id: material.id, revision: resume.revision })
+        : await this.materialDrafts.flush(initial)
+      if (!resume && original !== base.content) throw new Error('图中内容已更新，请重新发起请求')
+      const previous = !resume && kind === 'generate' ? await this.previousCodemapAnswer(material, parent, prompt) : undefined
       const answer = previous ?? await this.ctx.sessions.using(material.sessionId, { source: 'studyTree.codemap' }, async ref => {
         const binding = await ref.ready
-        const receipt = await this.call('startCodemap', { request: { sessionId: material.sessionId, materialId: material.id, prompt } })
-        await binding.session.loadThrough(receipt.fromSeq)
-        return waitForCodemapAnswer(binding.eventSource, receipt, this.codemapLifetime.signal)
+        const receipt = resume ?? await this.call('startCodemap', { request: { sessionId: material.sessionId, materialId: material.id, prompt } })
+        if (!resume) {
+          try {
+            sessionStorage.setItem(receiptKey(material), JSON.stringify({ ...receipt, kind, targetId, revision: base.revision }))
+          } catch { /* The live subscription still works. */ }
+        }
+        await loadHistoryThrough(binding.session, binding.eventSource, receipt.fromSeq)
+        try { return await waitForCodemapAnswer(binding.eventSource, receipt, this.codemapLifetime.signal) }
+        finally { terminal = !this.closing }
       })
-      const current = this.nodes.find(n => n.id === material.id && n.kind === 'codemap') as Material | undefined
+      if (this.closing) return
+      const current = latest()
       if (!current) throw new Error('调用图已移除')
+      if (this.materialDrafts.blocked(current.id)) throw new Error('请先处理未保存的修改，原图和草稿均已保留')
       const draft = this.materialDrafts.read(current)
-      const next = applyCodemapReply(parseCodemap(draft.content, draft.question), answer, job.kind, targetId)
-      this.materialDrafts.edit(current, { content: serializeCodemap(next) })
+      const next = applyCodemapReply(parseCodemap(draft.content, draft.question), answer, job.kind, targetId,
+        parseCodemap(base.content, base.question))
+      const content = serializeCodemap(next)
+      if (content.length > 128_000) throw new Error('生成结果超出单图 128,000 字符限制，原图已保留。请缩小生成范围。')
+      this.materialDrafts.edit(current, { content })
       await this.materialDrafts.flush(current)
+      this.codemapUndo.set(current.id, { before: draft.content, after: content })
       job.status = 'done'
       job.label = job.kind === 'generate' ? `已生成 ${next.nodes.length} 个函数节点` : '已定点更新调用图'
     } catch (err) {
       job.status = 'error'
       job.label = err instanceof Error ? err.message : '调用图更新失败'
+    } finally {
+      if (terminal) {
+        try { sessionStorage.removeItem(receiptKey(material)) } catch { /* Optional. */ }
+      }
     }
     this.emit()
   }
@@ -106,7 +153,7 @@ export class Study {
     this.acceptNote(saved)
     this.emit()
     return saved
-  }, error => { this.error = error.message; this.emit() })
+  }, { storageKey: 'dsh-study-tree:pending-notes', notify: () => this.emit() })
   noteFor(node): CardNote {
     return this.notes.get(node.id) ?? { id: node.id, sessionId: node.sessionId, revision: 0, content: this.finalAnswers.get(node.id) ?? '' }
   }
@@ -126,10 +173,19 @@ export class Study {
   materialDrafts = new MaterialDrafts(node => this.saveMaterial(
     node.kind === 'markdown' ? { ...node, question: markdownCardTitle(node.content) }
       : node.kind === 'codemap' ? { ...node, question: parseCodemap(node.content, node.question).title }
-        : node), error => {
-    this.error = error.message
-    this.emit()
-  })
+        : node), { storageKey: 'dsh-study-tree:pending-materials', notify: () => this.emit() })
+
+  draftProblem() {
+    const issue = this.materialDrafts.failure() ?? this.noteDrafts.failure()
+    const node = issue && this.nodes.find(n => n.id === issue.id)
+    if (!node) return
+    const remote = node.kind ? node : this.noteFor(node)
+    const local = node.kind ? this.materialDrafts.read(node) : this.noteDrafts.read(remote)
+    return {
+      ...issue, title: this.titleFor(node), remote, local,
+      resolve: (keep: boolean) => node.kind ? this.materialDrafts.resolve(node, keep) : this.noteDrafts.resolve(remote, keep),
+    }
+  }
   composers = new NativeDrafts(this)
   turns = new NativeTurns()
   interactions = new NativeInteractions(this)
@@ -458,6 +514,11 @@ export class Study {
       } else if ((previous?.revision ?? -1) < row.revision) revisions.set(row.id, row)
     }
     this.updateNodes(Array.from(revisions.values()))
+    if (!this.loaded && !this.closing) {
+      this.materialDrafts.restore(this.nodes.filter((n): n is Material => !!n.kind))
+      this.noteDrafts.restore(this.nodes.filter(n => !n.kind).map(n => this.noteFor(n)))
+      this.resumeCodemaps()
+    }
     this.issues.clear()
     this.loaded = true
     this.error = ''
@@ -478,6 +539,7 @@ export class Study {
     return saved as Turn
   }
   async saveMaterial(n: Material) {
+    if (n.content?.length > 128_000) throw new Error('内容超过 128,000 字符，缩短后请重新保存')
     const saved = await this.call('saveMaterial', { request: n }).catch(error => {
       if (n.kind === 'codemap' && error instanceof Error) {
         let issues
@@ -500,18 +562,28 @@ export class Study {
   }
   async readExport(scope: ExportScope, activeId: string, mode: ExportMode): Promise<ExportCard[]> {
     await this.refresh()
-    const cards: ExportCard[] = exportNodes(this.nodes, activeId, scope).map(node => {
+    const nodes = exportNodes(this.nodes, activeId, scope)
+    const cards: ExportCard[] = []
+    for (const [i, node] of nodes.entries()) {
+      const child = scope === 'path' ? nodes[i + 1] : undefined
       if (node.kind) {
-        const draft = this.materialDrafts.read(node)
-        return { node: draft.kind === 'markdown' && draft.content !== node.content
-          ? { ...draft, question: markdownCardTitle(draft.content) } : draft, original: '' }
+        const revision = child?.kind ? child.anchor?.revision : child?.material?.revision ?? child?.anchor?.revision
+        const draft = revision
+          ? revision === node.revision ? node : await this.readMaterial(node.sessionId, { id: node.id, revision })
+          : this.materialDrafts.read(node)
+        cards.push({ node: draft.kind === 'markdown' && draft.content !== node.content
+          ? { ...draft, question: markdownCardTitle(draft.content) } : draft, original: '' })
+        continue
       }
       // noteFor seeds the editor with the original answer. Only an actual
       // saved note or an unsaved edit belongs in the export as a note.
       const base = this.notes.get(node.id) ?? { id: node.id, sessionId: node.sessionId ?? '', revision: 0, content: '' }
-      const note = mode === 'original' ? '' : this.noteDrafts.read(base).content
-      return { node, original: '', note: note.trim() ? note : undefined }
-    })
+      const revision = child?.anchor?.noteRevision
+      const note = mode === 'original' ? '' : revision
+        ? (await this.call('readNote', { request: { sessionId: node.sessionId, id: node.id, revision } })).content
+        : this.noteDrafts.read(base).content
+      cards.push({ node, original: '', note: note.trim() ? note : undefined })
+    }
     await loadExportAnswers(this.ctx.sessions, cards, mode === 'notes')
     return cards
   }
