@@ -130,7 +130,7 @@ async function run() {
       assert.equal(reply.value?.result.kind, 'success', JSON.stringify(reply))
       assert.match(reply.value.result.text, /Compacted \d+ history items/)
       assertCompacted(data.treeId)
-      const summaryRequest = requests().findLast(line => line.includes('acting as a compaction engine'))
+      const summaryRequest = requests().findLast(line => /acting as a compaction engine|CONTEXT CHECKPOINT COMPACTION/.test(line))
       assert.ok(summaryRequest?.includes(data.root) && summaryRequest.includes(data.child))
       assert.ok(!summaryRequest.includes(data.note))
       data.sibling = '压缩前根节点分支 ' + suffix

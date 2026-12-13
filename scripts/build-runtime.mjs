@@ -3,9 +3,10 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve, sep } from 'node:path'
 import { applyPatch, parsePatch } from 'diff'
 import { build } from 'esbuild'
+import { buildCompat } from './build-compat.mjs'
 
 const require = createRequire(import.meta.url)
-const version = '0.2.2-rc.5'
+const version = '0.3.0-rc.1'
 const patchDirectory = new URL('../runtime/patches/', import.meta.url)
 
 // npm ci supplies the published, integrity-locked sources. Apply reviewed
@@ -13,6 +14,8 @@ const patchDirectory = new URL('../runtime/patches/', import.meta.url)
 export async function buildRuntime() {
   const entries = {
     host: 'src/host/index.js',
+    'runtime/session-projection': 'src/host/session-projection.js',
+    'runtime/subagent-fork-in-process': 'src/host/subagent-fork-in-process.js',
     'runtime/session-store': 'src/host/sessionStore.js',
     'runtime/branch-routing': 'src/host/routing.js',
     'runtime/branch-history': 'src/host/ancestry.js',
@@ -32,7 +35,7 @@ export async function buildRuntime() {
     const metadata = JSON.parse(await readFile(manifest, 'utf8'))
     if (metadata.version !== version) throw new Error('Unsupported upstream version: ' + metadata.name + '@' + metadata.version)
     const directory = dirname(manifest)
-    entries['runtime/' + service] = join(directory, 'src/index.ts')
+    if (service !== 'session-data') entries['runtime/' + service] = join(directory, 'src/index.ts')
     for (const patch of parsePatch(await readFile(new URL(file, patchDirectory), 'utf8'))) {
       const local = patch.newFileName?.replace(/^b\//, '')
       if (!local?.startsWith('src/')) throw new Error('Invalid source path in ' + file)
@@ -45,9 +48,10 @@ export async function buildRuntime() {
     }
   }
   const used = new Set()
-  await build({
+  const { metafile } = await build({
     entryPoints: entries,
-    outdir: 'dist',
+    outdir: 'dist/rc1',
+    metafile: true,
     bundle: true,
     splitting: true,
     chunkNames: 'runtime/shared/[name]-[hash]',
@@ -58,6 +62,9 @@ export async function buildRuntime() {
     plugins: [{
       name: 'study-tree-pinned-sources',
       setup(builder) {
+        builder.onResolve({ filter: /^study-tree:state$/ }, () => ({
+          path: require.resolve('@deepseek-ai/dsh-session-data/src/state.ts'),
+        }))
         builder.onLoad({ filter: /\.ts$/ }, async ({ path }) => {
           if (!inputs.has(path) && !path.includes(sep + '@deepseek-ai' + sep)) return
           let contents = inputs.get(path) ?? await readFile(path, 'utf8')
@@ -72,4 +79,5 @@ export async function buildRuntime() {
     }],
   })
   for (const path of inputs.keys()) if (!used.has(path)) throw new Error('Unused patch target: ' + path)
+  await buildCompat(metafile)
 }

@@ -1,4 +1,4 @@
-import { SessionStore, appendPluginRecord, adoptSessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { isTreeMarker, PROMPT_RECORD, TREE_MARKER } from './ancestry.js'
 import { installTreeSurface } from './branchSurface.js'
 
@@ -22,27 +22,28 @@ export default class StudyTreeSessionStore extends SessionStore {
     session.admitStudyTreeRoot ??= () => this.declareStudyTree(session)
   }
 
-  prepare(id, options) {
-    if (!options?.seed?.some(isTreeMarker)) {
-      const session = super.prepare(id, options)
-      if (options?.seed?.some(e => e.type === PROMPT_RECORD && e.ignorable && e.data?.parentSeq === null))
+  prepare(data, options) {
+    const seed = data.snapshotEvents()
+    if (!seed.some(isTreeMarker)) {
+      const session = super.prepare(data, options)
+      if (seed.some(e => e.type === PROMPT_RECORD && e.ignorable && e.data?.parentSeq === null))
         this.armStudyTree(session)
       return session
     }
-    const projections = this.messageProjections
-    const replayTypes = new Set(projections.map(projection => projection.type))
-    // The stock constructor replays one linear surface while restoring a seed.
-    // Defer exactly the path-dependent decisions until its branch fold is ready.
-    // The placeholders exist only inside this synchronous construction.
-    const deferred = []
-    const seed = options.seed.map((event, seq) => {
-      if (typeof event.surfaceOp !== 'object' && !replayTypes.has(event.type)) return event
-      deferred.push(seq)
-      return { type: 'plugin:study-tree/restore', seq: event.seq, time: event.time, ignorable: true, data: event }
-    })
-    const session = super.prepare(id, { ...options, seed })
-    for (const seq of deferred) session.log[seq] = adoptSessionEvent(session.log[seq].data)
-    installTreeSurface(session, projections)
+    // Defer surface replay until the branch fold has the original physical log.
+    // Only the synchronous construction of this unpublished Session sees placeholders.
+    const own = Object.getOwnPropertyDescriptor(data, 'snapshotEvents')
+    let session
+    try {
+      Object.defineProperty(data, 'snapshotEvents', { configurable: true, value: () =>
+        seed.map(({ seq, time }) => ({ type: 'plugin:study-tree/restore', seq, time, ignorable: true, data: {} })) })
+      session = super.prepare(data, options)
+    } finally {
+      if (own) Object.defineProperty(data, 'snapshotEvents', own)
+      else delete data.snapshotEvents
+    }
+    for (const event of seed) session.log[event.seq] = event
+    installTreeSurface(session, this.messageProjections)
     return session
   }
 }

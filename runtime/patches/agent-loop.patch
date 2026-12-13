@@ -5,13 +5,7 @@
  /**
   * Default Agent driver over queued turns and step-boundary input. Every request
   * is derived from the session log.
-@@ -14,12 +15,13 @@
-   ModelSelection,
-   ModelSelectionProjectionState,
-   InboxTarget,
-+  InboxMessage,
-   InboxState,
-   PreStepDecision,
+@@ -18,7 +19,7 @@
    RequestErrorAction,
  } from '@deepseek-ai/dsh-agent'
  import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
@@ -20,7 +14,16 @@
  import {
    LlmError,
    createAssistantMessage,
-@@ -168,24 +170,34 @@
+@@ -37,7 +38,7 @@
+ import { ToolBatchExecutionError } from '@deepseek-ai/dsh-tools'
+ import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+ import type { Context } from '@deepseek-ai/cordis'
+-import { ReactLoopInbox, type InboxProjectionState } from './inbox.ts'
++import { ReactLoopInbox, type InboxMessage, type InboxProjectionState } from './inbox.ts'
+ import { RuntimeContextProjection } from './runtime-context.ts'
+ import { AssistantStreamAttempt } from './assistant-stream.ts'
+ 
+@@ -165,24 +166,34 @@
      }
    }
  
@@ -60,7 +63,7 @@
      this.send(input, 'next-step', false)
    }
  
-@@ -286,11 +298,11 @@
+@@ -283,11 +294,11 @@
      }
    }
  
@@ -74,7 +77,7 @@
      const selection = this.model.current()
      if (selection === undefined) {
        throw new Error(`agent "${this.id}" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection`)
-@@ -338,19 +350,26 @@
+@@ -320,19 +331,26 @@
      const { signal } = phase.abort
      signal.throwIfAborted()
      const turn = phase.turn + 1
@@ -104,17 +107,17 @@
          if (decision.kind === 'reject') {
            turnEnds = { kind: 'blocked' }
            return false
-@@ -361,7 +380,7 @@
-           // still owns the initial turn boundary, but it spends no model call.
-           if (phase.step === 0 && decision.messages.length === 0) {
-             turnEnds = { kind: 'completed' }
--            return false
-+            break
-           }
-           signal.throwIfAborted()
-           this.session.append('step/start', { turn, step })
-@@ -398,12 +417,12 @@
-           decision.toolSet.dispose()
+@@ -342,7 +360,7 @@
+         // still owns the initial turn boundary, but it spends no model call.
+         if (phase.step === 0 && decision.messages.length === 0) {
+           turnEnds = { kind: 'completed' }
+-          return false
++          break
+         }
+         signal.throwIfAborted()
+         this.session.append('step/start', { turn, step })
+@@ -375,12 +393,12 @@
+           this.session.append('step/end', { turn, step })
          }
          signal.throwIfAborted()
 -        if (turnEnds && this.inbox.nextStep.length === 0) {
@@ -131,38 +134,38 @@
        // A cause is present exactly while the signal is aborted.
 --- a/src/inbox.ts
 +++ b/src/inbox.ts
-@@ -10,6 +10,7 @@
- import type {
-   AgentEventDispatch,
-   Inbox as InboxContract,
-+  InboxMessage,
-   InboxState,
-   InboxTarget,
-   InboxWireState,
-@@ -18,7 +19,7 @@
+@@ -16,7 +16,11 @@
+ } from '@deepseek-ai/dsh-agent'
+ import { z } from 'zod'
  
- /** Wire validation for pending agent input reconstructed from durable inbox splices. */
- export const inboxProjectionSchema = z.object({
--  'next-turn': z.array(z.custom<UserMessage>()).readonly(),
-+  'next-turn': z.array(z.custom<InboxMessage>()).readonly(),
-   'next-step': z.array(z.custom<UserMessage>()).readonly(),
- }).readonly()
+-const messages = z.array(z.custom<UserMessage>(
++export type InboxMessage = UserMessage & {
++  readonly turnParent?: { readonly continuationOf?: number; readonly parentSeq?: number | null }
++}
++
++const messages = z.array(z.custom<InboxMessage>(
+   value => typeof value === 'object' && value !== null && typeof Reflect.get(value, 'id') === 'string',
+ )).readonly()
  
-@@ -78,13 +79,22 @@
+@@ -146,12 +150,12 @@
    ) {}
  
    /** Prompts awaiting individual turns. */
 -  get nextTurn(): readonly UserMessage[] {
 +  get nextTurn(): readonly InboxMessage[] {
-     return this.readState()['next-turn']
+     return this.readState().queues['next-turn']
    }
  
    /** Input awaiting the next step boundary. */
 -  get nextStep(): readonly UserMessage[] {
 +  get nextStep(): readonly InboxMessage[] {
-     return this.readState()['next-step']
-+  }
-+
+     return this.readState().queues['next-step']
+   }
+ 
+@@ -179,6 +183,15 @@
+     this.splice('next-turn', 0, 0, claims.filter(message => !queued.has(message.id)))
+   }
+ 
 +  /**
 +   * Check whether the open turn has more step input.
 +   * @param turn - current open turn.
@@ -170,26 +173,28 @@
 +   */
 +  hasStepInput(turn: number): boolean {
 +    return this.nextStep.some(message => message.turnParent?.continuationOf === undefined || message.turnParent.continuationOf === turn)
-   }
- 
++  }
++
    /** Whether either pending-message list contains work. */
-@@ -101,15 +111,33 @@
+   get hasPending(): boolean {
+     const { queues } = this.readState()
+@@ -194,16 +207,34 @@
  
    /**
     * Remove and return the complete batch proposed for one step.
 -   * @param target - whether this boundary also consumes one queued turn.
     * @param turn - turn that will own the claimed batch.
 -   * @returns next-step input followed by the queued turn, when requested.
--   */
++   * @param queuedId - occurrence selected at turn/start, if the turn opened for a queued message.
++   * @returns next-step input followed by the selected message if it is still pending.
+    */
 -  claim(target: InboxTarget, turn: number): UserMessage[] {
++  claim(turn: number, queuedId?: MessageId): UserMessage[] {
+     this.claimDiscarded = false
 -    const claimed = this.mutate('next-step', 0, this.nextStep.length, [], false)
 -    if (target === 'next-turn') claimed.push(...this.mutate('next-turn', 0, 1, [], false))
 -    for (const message of claimed) this.dispatch.emit('agent/inbox/claimed', { message, turn })
 -    return claimed
-+   * @param queuedId - occurrence selected at turn/start, if the turn opened for a queued message.
-+   * @returns next-step input followed by the selected message if it is still pending.
-+   */
-+  claim(turn: number, queuedId?: MessageId): UserMessage[] {
 +    const step = this.nextStep
 +    const eligible = step.filter(message => message.turnParent?.continuationOf === undefined
 +      || message.turnParent.continuationOf === turn || message.id === queuedId)
@@ -215,83 +220,69 @@
    }
  
    /**
-@@ -189,7 +217,7 @@
+@@ -283,7 +314,7 @@
      deleteCount: number,
      inserted: UserMessage[],
      discardRemoved: boolean,
 -  ): UserMessage[] {
 +  ): InboxMessage[] {
-     const state = this.readState()
-     const inbox = state[target]
+     const { queues } = this.readState()
+     const inbox = queues[target]
      const truncatedStart = Math.trunc(start)
 --- a/src/runtime-context.ts
 +++ b/src/runtime-context.ts
-@@ -7,7 +7,7 @@
- 
- import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
- import type { ContextFormed, ContextSnapshotSection, Message } from '@deepseek-ai/dsh-llm'
--import type { Session, SessionEvent, SessionSeq, SurfaceIntent, SystemMessage, UserMessage } from '@deepseek-ai/dsh-session'
-+import type { Session, SessionSeq, SurfaceIntent, SystemMessage, UserMessage } from '@deepseek-ai/dsh-session'
- import { isReplacementSurfaceEvent } from '@deepseek-ai/dsh-session'
- import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
- import type { Context } from '@deepseek-ai/cordis'
-@@ -52,12 +52,6 @@
-    * on a route without tool-update support.
-    */
-   startsSeries: boolean
--}
--
--/** Committed events from the newest backward; the restore scans stop at the first match. */
--function eventsNewestFirst(session: Session): readonly SessionEvent[] {
--  // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+@@ -30,7 +30,7 @@
+ /** Committed events from the newest backward; the restore scans stop at the first match. */
+ function eventsNewestFirst(session: Session): readonly SessionEvent[] {
+   // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
 -  return session.snapshotEvents().toReversed()
++  return (session.activePathEvents?.() ?? session.snapshotEvents()).toReversed()
  }
  
- /**
-@@ -132,8 +126,27 @@
+ /** Tracks the last retained runtime-context snapshot without owning its commit. */
+@@ -44,19 +44,14 @@
     * @param session - session receiving projected messages.
     */
    constructor(ctx: Context, session: Session) {
+-    const surface = new Set(session.surface.nodes)
+-    for (const event of eventsNewestFirst(session)) {
+-      if (event.type !== 'user/message' || !isOwned(event.data)) continue
+-      this.retained ??= null
+-      if (surface.has(event.seq)) {
+-        this.retained = { seq: event.seq, sections: sectionsOf(event.data) }
+-        break
+-      }
+-    }
+-
 +    let generation = session.pathGeneration
 +    this.restore(session)
-+    ctx.on('session/event', (subject, event) => {
-+      if (subject !== session) return
+     ctx.on('session/event', (subject, event) => {
+       if (subject !== session) return
+-      if (event.type === 'user/message' && isOwned(event.data)) {
 +      if (generation !== session.pathGeneration) {
 +        generation = session.pathGeneration
 +        this.restore(session)
 +      } else if (event.type === 'user/message' && isOwned(event.data)) {
-+        this.retained = { seq: event.seq, sections: sectionsOf(event.data) }
-+      } else if (this.retained
-+        && isReplacementSurfaceEvent(event)
-+        && event.sourceEventSeqs?.includes(this.retained.seq) === true) {
-+        this.retained = null
-+      }
-+    })
-+  }
-+
-+  private restore(session: Session): void {
-+    this.retained = undefined
-     const surface = new Set(session.surface.nodes)
--    for (const event of eventsNewestFirst(session)) {
-+    for (const event of (session.activePathEvents?.() ?? session.snapshotEvents()).toReversed()) {
-       if (event.type !== 'user/message' || !isOwned(event.data)) continue
-       this.retained ??= null
-       if (surface.has(event.seq)) {
-@@ -141,17 +154,6 @@
-         break
-       }
-     }
--
--    ctx.on('session/event', (subject, event) => {
--      if (subject !== session) return
--      if (event.type === 'user/message' && isOwned(event.data)) {
--        this.retained = { seq: event.seq, sections: sectionsOf(event.data) }
--      } else if (this.retained
--        && isReplacementSurfaceEvent(event)
--        && event.sourceEventSeqs?.includes(this.retained.seq) === true) {
--        this.retained = null
--      }
--    })
+         this.retained = { seq: event.seq, sections: sectionsOf(event.data) }
+       } else if (this.retained
+         && isReplacementSurfaceEvent(event)
+@@ -66,6 +61,19 @@
+     })
    }
  
++  private restore(session: Session): void {
++    this.retained = undefined
++    const surface = new Set(session.surface.nodes)
++    for (const event of eventsNewestFirst(session)) {
++      if (event.type !== 'user/message' || !isOwned(event.data)) continue
++      this.retained ??= null
++      if (surface.has(event.seq)) {
++        this.retained = { seq: event.seq, sections: sectionsOf(event.data) }
++        break
++      }
++    }
++  }
++
    /**
+    * Create an uncommitted reminder only when the retained value differs.
+    * The first snapshot omits supersession; later snapshots also override facts

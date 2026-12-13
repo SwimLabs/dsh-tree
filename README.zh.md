@@ -60,18 +60,24 @@ https://github.com/user-attachments/assets/7a1266ef-3fb6-4f11-b7af-5bf7b5d44ea2
 
 [查看市场条目](https://awesome-dsh-plugin.com/p/sunmingqi-1/dsh-tree/) · [查看 GitHub Releases](https://github.com/sunmingqi-1/dsh-tree/releases)
 
-市场和 Releases 提供已发布的构建。目前市场安装包早于代码调用图功能，要体验上图中的 Code Map，请使用下面的本地安装方式。
+**v0.10.0** 包含知识画布和代码调用图，支持 DSH `0.2.2-rc.5` 和 `0.3.0-rc.1`。如果市场还显示旧版，可以在 DSH 的「添加插件」中粘贴[安装包地址](https://github.com/sunmingqi-1/dsh-tree/releases/download/v0.10.0/dsh-study-tree-0.10.0.tgz)。网页端也可以运行下面的命令。
+
+```sh
+dsh plugin --profile web add -w "https://github.com/sunmingqi-1/dsh-tree/releases/download/v0.10.0/dsh-study-tree-0.10.0.tgz"
+```
 
 ### 🛠️ 克隆源码并安装到本地
 
 ```sh
-git clone https://github.com/sunmingqi-1/dsh-tree.git
+git clone --branch v0.10.0 https://github.com/sunmingqi-1/dsh-tree.git
 cd dsh-tree
 npm ci
 npm run build
 ```
 
-把构建好的目录链接到 DSH 正在使用的配置。下面以网页端的 `web` 为例，使用桌面端时将 `web` 换成 `desktop`。自定义配置使用实际的 profile 名称。
+构建需要 Node.js 24.22.3 或兼容版本、npm、Git、tar 和完整的 Git 历史。构建脚本会从提交 `31eb622` 独立构建旧版适配层并缓存到 `node_modules` 中。
+
+下面以网页端的 `web` 配置为例。桌面端请使用应用内的插件管理功能或随应用提供的命令行工具。
 
 ```sh
 dsh plugin --profile web add "link:$(pwd)"

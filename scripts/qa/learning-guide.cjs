@@ -28,11 +28,13 @@ async function main() {
       if (tree) {
         assert.ok(calls.length >= 2)
         assert.match(calls[0].system, /QA_GUIDE_V1 \{\{literal\}\}/)
-        assert.match(calls[1].system, /QA_GUIDE_V2 \{\{literal\}\}/)
-        assert.doesNotMatch(calls[1].system, /QA_GUIDE_V1/)
+        // rc.1 admits changed instructions as an additional message, retaining the original head.
+        const effective = JSON.stringify([calls[1].system, calls[1].messages])
+        assert.match(effective, /QA_GUIDE_V2 \{\{literal\}\}/)
+        assert.ok(effective.lastIndexOf('QA_GUIDE_V2') > effective.lastIndexOf('QA_GUIDE_V1'))
       } else {
         assert.ok(calls.length)
-        assert.ok(calls.every(call => !call.system.includes('QA_GUIDE_V')))
+        assert.ok(calls.every(call => !JSON.stringify(call).includes('QA_GUIDE_V')))
       }
     }
     console.log('普通会话隔离，学习卡片首步和工具后续步分别收到两版指南。')

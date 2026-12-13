@@ -1,6 +1,6 @@
 --- a/src/index.ts
 +++ b/src/index.ts
-@@ -82,6 +82,7 @@
+@@ -83,6 +83,7 @@
    outputLimitBytes: number | undefined
    /** Exact lifecycle owner; session-id authorization is derived from it. */
    owner: Agent | undefined
@@ -8,7 +8,7 @@
    cancel: (reason?: string) => void
    status: JobStatus
    ring: OutputRing
-@@ -260,6 +261,7 @@
+@@ -263,6 +264,7 @@
        label: spec.label,
        outputLimitBytes: spec.outputLimitBytes,
        owner,
@@ -16,7 +16,7 @@
        cancel: hooks.cancel.bind(hooks),
        status: 'running',
        ring,
-@@ -433,6 +435,7 @@
+@@ -437,6 +439,7 @@
        kind: job.kind,
        label: job.label,
        ...owner !== undefined ? { owner } : {},

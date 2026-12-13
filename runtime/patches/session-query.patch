@@ -1,7 +1,6 @@
 --- a/src/index.ts
 +++ b/src/index.ts
-@@ -5,7 +5,8 @@
-  */
+@@ -6,5 +6,6 @@
  
  import { createHash, randomUUID } from 'node:crypto'
 -import { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session'
@@ -9,8 +8,7 @@
 +import { SESSION_FORMAT_VERSION, SessionSeq, snapshotSessionEvent } from '@deepseek-ai/dsh-session'
  import type { DatabaseSync } from 'node:sqlite'
  import { Context, Service, type Fiber } from '@deepseek-ai/cordis'
- import z from '@deepseek-ai/schemastery'
-@@ -224,6 +225,19 @@
+@@ -224,4 +225,17 @@
    })
  
 +  /** Export one exact tree cut through the same branch validator as cold observation. */
@@ -28,5 +26,3 @@
 +
    /** Validated and defaulted backend configuration. */
    readonly config: ResolvedConfig
- 
-   private readonly _instance = randomUUID()

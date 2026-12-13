@@ -2,9 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { build } from 'esbuild'
 import { fileURLToPath } from 'node:url'
-import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore from '../src/host/sessionStore.js'
+import { context, createSession } from './stock-session.mjs'
 import { apply as mountStudyTree } from '../src/host/index.js'
 import { TreeLog } from '../src/treeLog.js'
 import { rc5Shell } from './rc5-composer.mjs'
@@ -310,9 +309,8 @@ test('侧栏展开另一棵树共享命名队列，离屏行和已离开的画�
 })
 
 test('生成与钻取走宿主专用回合，返回画布后结果写回资料，日志回放也没有额外追问', async () => {
-  const ctx = new Context()
-  await ctx.plugin(SessionStore)
-  const session = ctx.sessions.create('codemap-test')
+  const ctx = await context()
+  const session = await createSession(ctx, 'codemap-test')
   ctx.sessions.declareStudyTree(session)
   const parentId = crypto.randomUUID()
   session.append('turn/start', { turn: 1, parentSeq: null, requestId: 'root', metadata: { studyTree: { id: parentId } } })

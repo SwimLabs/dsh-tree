@@ -56,7 +56,7 @@ export function bindBranchInput(study, binding, sessionId, resolve: Resolver) {
   if (active) return active(resolve)
   const { deps, submit, steerQueue } = input
   if (typeof deps?.defaultSink !== 'function' || typeof conversation.sendSession !== 'function')
-    throw new Error('当前 DSH 输入框不支持学习树发送（需要 0.2.2-rc.5）')
+    throw new Error('当前 DSH 输入框不支持学习树发送（需要 0.2.2-rc.5 或 0.3.0-rc.1）')
   const defaultSink = deps.defaultSink
   const owners = new Set<Resolver>()
   let branch: Branch | undefined

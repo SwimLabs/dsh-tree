@@ -1,0 +1,72 @@
+--- a/src/state.ts
++++ b/src/state.ts
+@@ -5,6 +5,13 @@
+  * @module @deepseek-ai/dsh-session-data/state
+  */
+ 
++import { activePathEvents, isTreeMarker } from 'dsh-study-tree/branch-history'
++
++// These states describe the next model request. Usage totals, inbox claims,
++// and all other journal-wide states must continue to see every physical event.
++const pathKeys = new Set(['requestHeader', 'requestContext', 'toolHistory', 'goal', 'systemSections',
++  'contextPressure', 'contextBreakdown', 'tokenMeasurement'])
++
+ import type { Context } from '@deepseek-ai/cordis'
+ import type { ZodType } from 'zod'
+ import { HarnessError } from '@deepseek-ai/dsh-error'
+@@ -245,7 +252,7 @@
+         if (cell.failure !== undefined) throw cell.failure.error
+         // A read ahead of the drive may have folded this event already; the watermark guards the apply only.
+         if (cell.observedSeq < event.seq) {
+-          cell.state = entry.def.apply(cell.state, event)
++          cell.state = this.applyEvent(entry.def, cell, view, event)
+           cell.observedSeq = event.seq
+         }
+       } catch (error: unknown) {
+@@ -382,7 +389,8 @@
+   ): StateCell {
+     let state = def.init(header, inheritedEventCount)
+     let observedSeq: SessionSeqCursor = -1
+-    for (const event of events) {
++    const history = pathKeys.has(def.key) && events.some(isTreeMarker) ? activePathEvents(events) : events
++    for (const event of history) {
+       try {
+         state = def.apply(state, event)
+       } catch (error: unknown) {
+@@ -411,6 +419,27 @@
+     return cell
+   }
+ 
++  private applyEvent(def: ErasedStateDefinition, cell: StateCell, view: ReadonlySessionData, event: SessionEvent): unknown {
++    if (pathKeys.has(def.key) && event.type === 'turn/start' && event.data.parentSeq != null) {
++      // Appending to the latest boundary keeps the current path. Avoid refolding
++      // a long chat just because its next message also carries an explicit parent.
++      let switched = false
++      for (let seq = event.seq - 1; seq > event.data.parentSeq; seq--) {
++        const previous = view.eventAt(SessionSeq(seq))
++        if (previous?.type === 'turn/end' || previous?.type === 'compaction/end') {
++          switched = true
++          break
++        }
++      }
++      if (!switched) return def.apply(cell.state, event)
++      const events = view.snapshotEvents(SessionLogOffset(0), SessionLogOffset(event.seq + 1))
++      const rebuilt = this.buildCell(def, view.header, view.inheritedEventCount, events)
++      if (rebuilt.failure) throw rebuilt.failure.error
++      return rebuilt.state
++    }
++    return def.apply(cell.state, event)
++  }
++
+   /** Advance one existing cell through a contiguous Session prefix; a stopped cell stays where it is. */
+   private advanceCell(
+     def: ErasedStateDefinition,
+@@ -427,7 +456,7 @@
+         throw new HarnessError(`session state ${JSON.stringify(def.key)} cannot advance across missing seq ${String(seq)}`, SESSION_STATE_LOG_GAP)
+       }
+       try {
+-        cell.state = def.apply(cell.state, event)
++        cell.state = this.applyEvent(def, cell, view, event)
+       } catch (error: unknown) {
+         cell.failure = { error }
+         return

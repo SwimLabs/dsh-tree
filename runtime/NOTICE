@@ -1,4 +1,5 @@
-The compatibility patches in this directory adapt selected components of DeepSeek Harness 0.2.2-rc.5.
+The compatibility patches in this directory adapt selected components of DeepSeek Harness 0.2.2-rc.5 and 0.3.0-rc.1.
+https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87
 https://github.com/deepseek-ai/deepseek-harness/tree/9c2670d3bce5275e0d1610272958121af87787bb
 
 MIT License

@@ -18,7 +18,7 @@ http
       if (process.env.DSH_QA_GUIDE && /QA_GUIDE_(TREE|PLAIN)/.test(all) && b.stream && b.tools?.length) {
         const tree = all.includes('QA_GUIDE_TREE')
         const system = JSON.stringify([b.system, ...messages.filter(m => m.role === 'system')])
-        fs.appendFileSync(path.join(output, 'guide-requests.jsonl'), JSON.stringify({tree, system}) + '\n')
+        fs.appendFileSync(path.join(output, 'guide-requests.jsonl'), JSON.stringify({tree, system, messages}) + '\n')
         if (tree) fs.writeFileSync(process.env.DSH_QA_GUIDE, 'QA_GUIDE_V2 {{literal}}')
       }
       if (b.tools?.length)
@@ -106,7 +106,7 @@ http
             Array.isArray(m.content) &&
             m.content.some((c) => c.type === 'tool_use' && c.name === name),
         )
-      if (JSON.stringify(messages.at(-1)).includes('acting as a compaction engine')) {
+      if (/acting as a compaction engine|CONTEXT CHECKPOINT COMPACTION/.test(JSON.stringify(messages.at(-1)))) {
         await chunks('QA_COMPACT_CHECKPOINT')
         emit('message_delta', {
           delta: { stop_reason: 'end_turn', stop_sequence: null },

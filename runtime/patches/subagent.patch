@@ -1,6 +1,17 @@
+--- a/src/activation.ts
++++ b/src/activation.ts
+@@ -45,6 +45,8 @@
+  * The manager owns admission, execution handles, and resource release.
+  */
+ interface ActivationBase {
++  /** The tree turn which started or resumed this activation. */
++  readonly originTurn: number | undefined
+   /** Return this epoch's slot after its handle has finished disposal. */
+   readonly releaseSlot: () => void
+   /** The durable child this Activation is an epoch of. */
 --- a/src/manager.ts
 +++ b/src/manager.ts
-@@ -52,6 +52,8 @@
+@@ -55,6 +55,8 @@
  type ChildDeliveryOptions = {
    readonly delivery: SubagentDelivery
    readonly source: MessageSource
@@ -9,7 +20,7 @@
    readonly signal: AbortSignal
    /** Recheck the original model caller at final inbox admission. */
    readonly authorize?: () => void
-@@ -74,6 +76,7 @@
+@@ -77,6 +79,7 @@
    provider: string
    root: Agent
    ancestors: readonly SessionId[]
@@ -17,16 +28,16 @@
    /** Slash-separated names from the root, undefined when any link is unnamed. */
    path: string | undefined
    signal: AbortSignal
-@@ -325,7 +328,7 @@
+@@ -347,7 +350,7 @@
    private startLocalNamed(
      spec: SubagentActivationSpec,
-     prepare: (request: ContinuableCreateRequest) => Promise<ContinuableCreateSpec>,
+     currentProvider: () => SubagentProvider,
 -    ancestry: Pick<MaterializeBase, 'root' | 'ancestors'>,
 +    ancestry: Pick<MaterializeBase, 'root' | 'ancestors' | 'originTurn'>,
      reservation: SiblingNameReservation,
      path: string | undefined,
    ): Promise<SubagentActivation & { messageId: MessageId }> {
-@@ -450,7 +453,7 @@
+@@ -465,7 +468,7 @@
    private startExternalNamed(
      spec: SubagentActivationSpec,
      start: (request: ResolvedSubagentStartRequest) => Promise<SubagentRun>,
@@ -35,7 +46,7 @@
      reservation: SiblingNameReservation | undefined,
      path: string | undefined,
    ): Promise<SubagentActivation> {
-@@ -522,10 +525,11 @@
+@@ -537,10 +540,11 @@
    }
  
    /** Capture creation ancestry separately from the root that owns the new instance. */
@@ -49,7 +60,7 @@
    }
  
    /** Claim a sibling name against the creator's committed catalog and in-flight siblings. */
-@@ -573,6 +577,7 @@
+@@ -588,6 +592,7 @@
      const activation = this.resident.get(sender.id)
      return this.deliverToMember(root, targetId, [...message.content], {
        signal: options.signal, delivery: 'steer', source: message.source,
@@ -57,34 +68,36 @@
        authorize: () => { this.assertAdmitting(sender) },
        onAccepted: () => {
          if (activation?.kind === 'local' && activation.ancestors.at(-1) === targetId) {
-@@ -641,7 +646,7 @@
+@@ -815,7 +820,7 @@
    }
  
    /** Admit local input synchronously before any teardown can begin. */
 -  private deliver(activation: Activation, message: UserMessage, delivery: SubagentDelivery): void {
 +  private deliver(activation: Activation, message: UserMessage, delivery: SubagentDelivery, originTurn?: number): void {
-     if (activation.closing !== undefined) {
+     if (activation.closing !== undefined || activation.maintenance) {
        throw new SubagentError(
          'subagent activation is being disposed; the message was not accepted',
-@@ -652,8 +657,15 @@
+@@ -826,10 +831,17 @@
      if (local.structured?.acceptsInput() === false) {
        throw new SubagentError('subagent is submitting or has submitted its structured result; the message was not accepted', 'INPUT_CLOSED')
      }
 -    if (delivery === 'steer') local.handle.agent.steer(message)
 -    else local.handle.agent.followup(message)
 +    this.routeInput(local.handle.agent, message, delivery, originTurn)
-+  }
-+
+   }
+ 
 +  /** Bind output from a completed tree turn at final admission, after any asynchronous preparation. */
 +  private routeInput(agent: Agent, message: UserMessage, delivery: SubagentDelivery, originTurn?: number): void {
 +    const routed = originTurn === undefined ? message : { ...message, turnParent: { continuationOf: originTurn } }
 +    if (originTurn !== undefined && agent.session.completedTurnBoundary(originTurn) !== undefined) agent.followup(routed)
 +    else if (delivery === 'steer') agent.steer(routed)
 +    else agent.followup(routed)
-   }
- 
++  }
++
    /**
-@@ -672,18 +684,17 @@
+    * Reject one child identity already owned by a live Agent or Session.
+    * @param childId - proposed durable child session id.
+@@ -846,18 +858,17 @@
     * @param message - durable user message to deliver.
     * @param delivery - receiving inbox destination.
     */
@@ -106,7 +119,7 @@
    }
  
    /**
-@@ -803,6 +814,11 @@
+@@ -991,6 +1002,11 @@
      releaseSlot: () => void,
    ): Promise<Activation> {
      const { provider, root } = inputs
@@ -118,15 +131,26 @@
      inputs.signal.throwIfAborted()
      let resource: ActivationResource
      if (inputs.kind === 'external') {
-@@ -876,6 +892,7 @@
+@@ -1013,7 +1029,9 @@
+       const forkEvents = create?.forkAsOf === undefined
+         ? undefined
+         : await create.parent.session.readEvents(SessionLogOffset(0), create.forkAsOf)
+-      const forkAt = forkEvents?.findLast(event => event.type === 'turn/end')?.seq
++      const forkAt = forkEvents && create?.parent.session.isTree && forkEvents.length
++        ? create.parent.session.activePathEvents(forkEvents.length - 1).findLast(event => create.parent.session.isTurnBoundary(event.seq))?.seq
++        : forkEvents?.findLast(event => event.type === 'turn/end')?.seq
+       inputs.signal.throwIfAborted()
+       let structured: StructuredAttachment | undefined
+       const setup = async (childCtx: Context, child: Agent): Promise<void> => {
+@@ -1077,6 +1095,7 @@
      }
      const childId = resource.kind === 'local' ? resource.handle.agent.id : resource.run.id
      const activation: Activation = {
 +      originTurn,
        releaseSlot,
        childId,
-       runId: SubagentRunId(randomUUID()),
-@@ -1128,10 +1145,13 @@
+       runId: brandString<SubagentRunId>(randomUUID()),
+@@ -1332,10 +1351,13 @@
          activation.kind === 'local', activation.kind === 'local' && activation.omitClosingText,
        )
        if (this.closingTeardownFor(parent) !== undefined) {
@@ -142,7 +166,7 @@
      } catch (error: unknown) {
        this.ctx.logger.warn(
          `subagent "${activation.childId}" settlement notice was not delivered to its parent: `
-@@ -1176,7 +1196,7 @@
+@@ -1380,7 +1402,7 @@
            options.authorize?.()
            this.assertAdmitting(root)
            const message = createUserMessage({ content, source: options.source })
@@ -151,7 +175,7 @@
            options.onAccepted?.()
            return { messageId: message.id }
          }
-@@ -1304,7 +1324,7 @@
+@@ -1534,7 +1556,7 @@
      options.authorize?.()
      this.assertAdmitting(parent)
      try {
@@ -160,14 +184,3 @@
      } finally {
        this.wake(activation)
      }
---- a/src/activation.ts
-+++ b/src/activation.ts
-@@ -39,6 +39,8 @@
-  * The manager owns admission, execution handles, and resource release.
-  */
- interface ActivationBase {
-+  /** The tree turn which started or resumed this activation. */
-+  readonly originTurn: number | undefined
-   /** Return this epoch's slot after its handle has finished disposal. */
-   readonly releaseSlot: () => void
-   /** The durable child this Activation is an epoch of. */

@@ -4,7 +4,8 @@ const subagentPackage = '@deepseek-ai/dsh-subagent'
 // Official entry IDs identify the final profile configuration, including local
 // overrides. The package guard avoids adopting an unrelated row with that ID.
 const sources = new Map([
-  ['session-store', ['session', 'session']],
+  ['session-data-persisted', ['session-data-persisted', 'session-data-persisted']],
+  ['session-store', ['session', 'session-store']],
   ['persistence-jsonl', ['session-persistence-jsonl', 'session-persistence-jsonl']],
   ['session-projection', ['session-projection', 'session-projection']],
   ['session-query', ['session-query-sqlite', 'session-query-sqlite']],

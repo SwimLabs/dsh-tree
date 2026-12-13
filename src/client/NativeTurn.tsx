@@ -156,6 +156,7 @@ const NativeRow = React.memo(function NativeRow({ nodeKey, owner }) {
     useChatNode,
     useChatNodeProcess,
     useGroupAction,
+    usePresentation,
     renderSlot,
     expanded,
     setExpanded,
@@ -185,8 +186,8 @@ const NativeRow = React.memo(function NativeRow({ nodeKey, owner }) {
       ? node.location.turn.data
       : undefined
   const hookContext = useMemo(
-    () => ({ turnData, disclosureReset: resetSource, useGroupAction }),
-    [turnData, useGroupAction],
+    () => ({ turnData, disclosureReset: resetSource, useGroupAction, usePresentation }),
+    [turnData, useGroupAction, usePresentation],
   )
   if (!node) return null
   return (
@@ -221,6 +222,7 @@ function NativeTurnView(props) {
     useChatNode,
     useChatNodeProcess,
     useGroupAction,
+    usePresentation,
     renderSlot,
     openFile,
     openExternalLink,
@@ -267,6 +269,7 @@ function NativeTurnView(props) {
       useChatNode,
       useChatNodeProcess,
       useGroupAction,
+      usePresentation,
       renderSlot,
       cwd,
       openFile,
@@ -281,6 +284,7 @@ function NativeTurnView(props) {
       useChatNode,
       useChatNodeProcess,
       useGroupAction,
+      usePresentation,
       renderSlot,
       cwd,
       openFile,

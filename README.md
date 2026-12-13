@@ -60,18 +60,24 @@ If the marketplace tab is missing, install and enable `dshmarket` from **Plugins
 
 [Marketplace listing](https://awesome-dsh-plugin.com/p/sunmingqi-1/dsh-tree/) · [GitHub Releases](https://github.com/sunmingqi-1/dsh-tree/releases)
 
-The current marketplace build predates Code Map support. Use the local installation below to try the Code Map shown here.
+**v0.10.0** includes Knowledge Map and Code Map for DSH `0.2.2-rc.5` and `0.3.0-rc.1`. If the marketplace still lists an older build, paste the [package URL](https://github.com/sunmingqi-1/dsh-tree/releases/download/v0.10.0/dsh-study-tree-0.10.0.tgz) into **Add Plugin**. For Web, you can also run the following command.
+
+```sh
+dsh plugin --profile web add -w "https://github.com/sunmingqi-1/dsh-tree/releases/download/v0.10.0/dsh-study-tree-0.10.0.tgz"
+```
 
 ### 🛠️ Clone and install locally
 
 ```sh
-git clone https://github.com/sunmingqi-1/dsh-tree.git
+git clone --branch v0.10.0 https://github.com/sunmingqi-1/dsh-tree.git
 cd dsh-tree
 npm ci
 npm run build
 ```
 
-Link the built directory to the profile your DSH app uses. This example uses `web`. Use `desktop` for the default desktop profile or the actual name of your custom profile.
+Use Node.js 24.22.3 or a compatible version, npm, Git, tar and a full Git checkout. The build caches the rc.5 runtime from commit `31eb622` under `node_modules`.
+
+The command below links the local build to the Web profile. For Desktop, use the in-app plugin manager or the CLI bundled with the app.
 
 ```sh
 dsh plugin --profile web add "link:$(pwd)"

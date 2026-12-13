@@ -1,8 +1,6 @@
 import { Ancestry, isTreeMarker } from './ancestry.js'
-import { canonicalHeader } from '@deepseek-ai/dsh-session'
-import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 
-// The rc.5 native fold requires contiguous global sequence numbers. Empty
+// The native fold requires contiguous global sequence numbers. Empty
 // positions retain only a sequence, never sibling content or request headers.
 const masked = seq => ({ seq, time: 0, type: 'plugin:study-tree/inactive', ignorable: true, data: {} })
 const checkpoint = event => event.type === 'user/message' && event.surfaceOp?.op === 'replace'
@@ -10,7 +8,7 @@ const checkpoint = event => event.type === 'user/message' && event.surfaceOp?.op
 const lifecycle = event => isTreeMarker(event) || event.type.startsWith('compaction/') || checkpoint(event)
   || ['turn/start', 'turn/end', 'session/end-seed'].includes(event.type)
 
-// rc.5 validates a compaction against the surface at its own position. Its
+// DSH validates a compaction against the surface at its own position. Its
 // physical reader skips our ignorable rows, so enforce that contract here
 // against the native fold of the actual branch, on both append and restore.
 function nextCompaction(current, event, index, native, window) {
@@ -129,20 +127,20 @@ export class BranchSurface {
     return () => { Object.assign(this, staged) }
   }
 
+  get systemNodes() { this.sync(); return this.native.systemNodes }
   get nodes() { this.sync(); return this.native.nodes }
   get replaceGeneration() { this.sync(); return this.replaceOffset + this.native.replaceGeneration }
   get contentGeneration() { this.sync(); return this.contentOffset + this.native.contentGeneration }
   deriveEventMessage(event) { this.sync(); return this.native.deriveEventMessage(event) }
 }
 
-// The pinned rc.5 Session owns its actual write attachment and #appendRecord
+// The native Session owns its actual write attachment and #appendRecord
 // private brand. Adapt only this Session; the prototype and store stay native.
 export function installTreeSurface(session, projections) {
   if (session.surface instanceof BranchSurface) return
   if (!Array.isArray(session.log) || session.surfaceManager !== session.surface
-    || typeof session.surface?.constructor !== 'function' || typeof session.surface?.prepareBatch !== 'function'
-    || typeof session.toolHistoryProjection?.apply !== 'function') {
-    throw new Error('学习树无法装配会话，请检查 DeepSeek Harness 0.2.2-rc.5 版本')
+    || typeof session.surface?.constructor !== 'function' || typeof session.surface?.prepareBatch !== 'function') {
+    throw new Error('学习树无法装配会话，请检查 DeepSeek Harness 0.3.0-rc.1 版本')
   }
   const surface = new BranchSurface(session.log, session.surface.constructor, projections)
   surface.sync()
@@ -165,31 +163,4 @@ export function installTreeSurface(session, projections) {
     if (end === session.seq - 1) pathSnapshot = path
     return path
   }
-
-  // Preserve the official tool-declaration interpreter and rebuild the header,
-  // route and tool baselines together when their common ancestor changes.
-  const ToolHistory = session.toolHistoryProjection.constructor
-  let generation = -1, offset = 0, header, context, tools
-  function updateRequest() {
-    const active = index()
-    let events
-    if (generation !== active.jumps.size) {
-      generation = active.jumps.size
-      header = context = undefined
-      tools = new ToolHistory()
-      events = session.activePathEvents()
-    } else {
-      if (offset === session.seq) return
-      events = session.snapshotEvents(offset)
-    }
-    for (const event of events) {
-      if (event.type === 'request/header') header = deepFreeze(canonicalHeader(event.data.header))
-      if (event.type === 'request/context') context = deepFreeze({ ...event.data })
-      tools.apply(event)
-    }
-    offset = session.seq
-  }
-  session.requestHeader = () => { updateRequest(); return header }
-  session.requestContext = () => { updateRequest(); return context }
-  session.toolHistory = () => { updateRequest(); return tools.snapshot() }
 }

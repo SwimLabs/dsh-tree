@@ -1,4 +1,4 @@
-// Windows: node scripts/qa/stock-package.cjs <package.tgz or linked plugin directory> [DSH install directory]
+// Windows: node scripts/qa/stock-package.cjs <package.tgz or linked plugin directory> [DSH install directory or npm dsh/lib/bin.js]
 const assert = require('node:assert/strict')
 const { createHash, randomUUID } = require('node:crypto')
 const fs = require('node:fs')
@@ -27,9 +27,10 @@ async function main() {
     .map(dir => path.join(dir, 'dsh.cmd')).find(file => fs.existsSync(file))
   assert.ok(process.argv[3] || launcher, '请将 DSH 安装目录作为第二个参数传入')
   const install = process.argv[3] || path.resolve(path.dirname(launcher), '../../../..')
-  const exe = path.join(install, 'DeepSeek Harness.exe')
-  const modules = path.join(install, 'resources/app.asar/dsh/node_modules/@deepseek-ai')
-  const cli = ['--expose-internals', path.join(modules, 'dsh-desktop-host/lib/cli.js')]
+  const npmCli = fs.statSync(install).isFile()
+  const exe = npmCli ? process.execPath : path.join(install, 'DeepSeek Harness.exe')
+  const modules = npmCli ? path.resolve(install, '../../..') : path.join(install, 'resources/app.asar/dsh/node_modules/@deepseek-ai')
+  const cli = npmCli ? [path.resolve(install)] : ['--expose-internals', path.join(modules, 'dsh-desktop-host/lib/cli.js')]
   assert.ok(fs.existsSync(exe), '请将 DSH 安装目录作为第二个参数传入')
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-stock-package-')))
   console.log('隔离验收目录', root)
@@ -55,15 +56,18 @@ async function main() {
     assert.equal(result.status, 0, result.stderr || path.basename(program) + ' 退出失败')
     return result.stdout
   }
-  assert.equal(run(exe, [...cli, '--version'], officialEnv, 'pipe').trim(), '0.2.2-rc.5')
-  // Desktop creates its editable profile with these same bundled helpers on first launch.
-  const moduleUrl = name => JSON.stringify(pathToFileURL(path.join(modules, name, 'lib/index.js')).href)
-  run(exe, ['--expose-internals', '--input-type=module', '-e',
-    `import {initProfile, resolveProfileDir} from ${moduleUrl('dsh-app-boot')};
-     import {PROFILE_TEMPLATES} from ${moduleUrl('dsh-official-bundles')};
-     initProfile(resolveProfileDir('desktop'), PROFILE_TEMPLATES.web.bundles)`,
-  ], officialEnv)
-  for (const profile of ['desktop', 'web']) {
+  const version = run(exe, [...cli, '--version'], officialEnv, 'pipe').trim()
+  assert.ok(['0.2.2-rc.5', '0.3.0-rc.1'].includes(version), version)
+  if (!npmCli) {
+    // Desktop creates its editable profile with these same bundled helpers on first launch.
+    const moduleUrl = name => JSON.stringify(pathToFileURL(path.join(modules, name, 'lib/index.js')).href)
+    run(exe, ['--expose-internals', '--input-type=module', '-e',
+      `import {initProfile, resolveProfileDir} from ${moduleUrl('dsh-app-boot')};
+       import {PROFILE_TEMPLATES} from ${moduleUrl('dsh-official-bundles')};
+       initProfile(resolveProfileDir('desktop'), PROFILE_TEMPLATES.web.bundles)`,
+    ], officialEnv)
+  }
+  for (const profile of npmCli ? ['web'] : ['desktop', 'web']) {
     run(exe, [...cli, 'plugin', '--profile', profile, 'add', linked ? 'link:' + source.replaceAll('\\', '/') : source], officialEnv)
     const dir = path.join(childEnv.DSH_HOME, 'profiles', profile)
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json')))
@@ -74,7 +78,7 @@ async function main() {
     else assert.ok(installed.startsWith(root + path.sep))
   }
   run(exe, [...cli, 'plugin', '--profile', 'web', 'add',
-    '@deepseek-ai/dsh-experimental-client-ui-stats@0.2.2-rc.5'], officialEnv)
+    '@deepseek-ai/dsh-experimental-client-ui-stats@' + version], officialEnv)
   const welcome = '- id: ui-settings-general\n  config:\n    welcomeNoticeVersion: 2026-09-28.1\n'
   childEnv.DSH_QA_GUIDE = path.join(root, 'guide.md')
   fs.writeFileSync(childEnv.DSH_QA_GUIDE, 'QA_GUIDE_V1 {{literal}}')
@@ -130,6 +134,7 @@ async function main() {
     await stop(host)
     await boot()
     run(process.execPath, [path.join(__dirname, 'stock-restart.cjs'), 'restore'], childEnv)
+    fs.mkdirSync(path.dirname(childEnv.DSH_QA_READ_FIXTURE), { recursive: true })
     fs.writeFileSync(childEnv.DSH_QA_READ_FIXTURE, 'stock tool read\n')
     for (const test of ['native-views', 'native-turns', 'native-reload', 'native-questions',
       'native-approvals', 'selection-navigation', 'workspace-selection', 'material-cards', 'codemap-generation', 'tree-titles']) {
